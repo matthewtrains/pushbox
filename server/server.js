@@ -80,7 +80,7 @@ function broadcast(msg) {
   for (const c of clients) if (c.readyState === 1) c.send(s);
 }
 
-app.get('/api/ping', auth, (req, res) => res.json({ ok: true }));
+app.get('/api/ping', auth, (req, res) => res.json({ ok: true, maxFileMB: MAX_FILE_MB }));
 
 // devices
 app.get('/api/devices', auth, (req, res) => res.json(db.devices));
@@ -151,9 +151,11 @@ app.post('/api/upload', auth, (req, res) => {
   const out = fs.createWriteStream(dest);
   const max = MAX_FILE_MB * 1024 * 1024;
   let size = 0, aborted = false;
+  const tooBig = () => res.status(413).set('Connection', 'close').json({ error: `File too large. Limit is ${MAX_FILE_MB} MB.` });
+  if (parseInt(req.headers['content-length'] || '0', 10) > max) { out.destroy(); fs.unlink(dest, () => {}); tooBig(); return res.on('finish', () => req.destroy()); }
   req.on('data', c => {
     size += c.length;
-    if (size > max && !aborted) { aborted = true; out.destroy(); fs.unlink(dest, () => {}); res.status(413).json({ error: 'too large' }); req.destroy(); }
+    if (size > max && !aborted) { aborted = true; out.destroy(); fs.unlink(dest, () => {}); tooBig(); res.on('finish', () => req.destroy()); }
   });
   req.pipe(out);
   out.on('finish', () => {

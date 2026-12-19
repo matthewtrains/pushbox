@@ -43,6 +43,12 @@ textarea{flex:1;resize:none;max-height:140px;border:1px solid var(--border);back
 #login .card{background:var(--panel);padding:22px;border-radius:14px;border:1px solid var(--border);width:100%;max-width:360px;display:flex;flex-direction:column;gap:10px}
 #login input{padding:9px;border-radius:8px;border:1px solid var(--border);background:var(--bg)}
 #drop{position:fixed;inset:0;background:#4f46e5cc;color:#fff;display:none;align-items:center;justify-content:center;font-size:24px;z-index:9}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:80px;background:#ef4444;color:#fff;padding:9px 16px;border-radius:10px;z-index:20;max-width:90%;box-shadow:0 4px 14px #0005}
+#ups{padding:0 12px;background:var(--panel)}
+.up{font-size:12px;padding:6px 0;border-top:1px solid var(--border)}
+.up .bar{height:6px;background:var(--bg);border-radius:3px;overflow:hidden;margin-top:3px}
+.up .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .1s}
+.up button{float:right;background:none;border:0;color:var(--muted);cursor:pointer}
 .empty{margin:auto;color:var(--muted)}
 </style>
 </head>
@@ -54,6 +60,7 @@ textarea{flex:1;resize:none;max-height:140px;border:1px solid var(--border);back
   <button class="btn" id="menu" title="Settings">⋮</button>
 </header>
 <div id="list"></div>
+<div id="ups"></div>
 <form id="send">
   <button type="button" class="round ghost" id="attach" title="Attach file">+</button>
   <input type="file" id="file" hidden multiple>
@@ -86,7 +93,7 @@ $('#loginForm').onsubmit = async e => {
   TOKEN = $('#tok').value.trim(); ME = $('#devname').value.trim();
   const r = await api('/api/ping').catch(() => null);
   if (!r || !r.ok) return showLogin('Wrong token or server unreachable');
-  ls.token = TOKEN; ls.device = ME;
+  maxMB = (await r.json().catch(() => ({}))).maxFileMB || maxMB; ls.token = TOKEN; ls.device = ME;
   $('#login').style.display = 'none';
   Notification.requestPermission && Notification.permission === 'default' && Notification.requestPermission();
   start();
@@ -134,11 +141,41 @@ async function send(p) {
   const r = await api('/api/pushes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
   if (r.status === 401) showLogin('Token rejected');
 }
+function toast(msg) {
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
+  setTimeout(() => t.remove(), 6000);
+}
+const fmt = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+let maxMB = 100;
 async function upload(file) {
-  const r = await api('/api/upload?name=' + encodeURIComponent(file.name || 'pasted-' + Date.now() + '.png'), { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
-  if (!r.ok) return alert('Upload failed: ' + (await r.text()));
-  const f = await r.json();
-  await send({ type: 'file', file: f });
+  const name = file.name || 'pasted-' + Date.now() + '.png';
+  if (file.size > maxMB * 1048576) return toast(`"${name}" is ${fmt(file.size)}. The server limit is ${maxMB} MB.`);
+  const row = document.createElement('div'); row.className = 'up';
+  row.innerHTML = `<button title="Cancel">✕</button><span></span><div class="bar"><i></i></div>`;
+  $('#ups').appendChild(row);
+  const label = row.querySelector('span'), bar = row.querySelector('i');
+  label.textContent = `${name} – 0%`;
+  const t0 = Date.now();
+  const res = await new Promise(resolve => {
+    const x = new XMLHttpRequest();
+    x.open('POST', '/api/upload?name=' + encodeURIComponent(name));
+    x.setRequestHeader('Authorization', 'Bearer ' + TOKEN);
+    x.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    x.upload.onprogress = e => {
+      if (!e.lengthComputable) return;
+      const pc = Math.round(e.loaded / e.total * 100), sp = e.loaded / ((Date.now() - t0) / 1000 || 1);
+      bar.style.width = pc + '%'; label.textContent = `${name} – ${pc}% (${fmt(e.loaded)} / ${fmt(e.total)}, ${fmt(sp)}/s)`;
+    };
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} resolve({ ok: x.status === 200, status: x.status, j }); };
+    x.onerror = () => resolve({ ok: false, status: 0, j: {} });
+    x.onabort = () => resolve({ ok: false, cancelled: true, j: {} });
+    row.querySelector('button').onclick = () => x.abort();
+    x.send(file);
+  });
+  row.remove();
+  if (res.cancelled) return;
+  if (!res.ok) return toast(res.status === 413 ? (res.j.error || `"${name}" is too large for the server.`) : res.status === 401 ? 'Token rejected' : res.status === 0 ? `Upload of "${name}" failed: connection error (check reverse proxy upload size limit)` : `Upload of "${name}" failed (${res.status})`);
+  await send({ type: 'file', file: res.j });
 }
 $('#send').onsubmit = async e => {
   e.preventDefault();
@@ -191,6 +228,7 @@ async function sync() { // catch up after reconnect
   if (n.length) { for (const p of n) if (!pushes.find(x => x.id === p.id)) pushes.push(p); lastId = pushes[pushes.length - 1].id; render(); }
 }
 async function start() {
+  api('/api/ping').then(r => r.json()).then(j => { if (j.maxFileMB) maxMB = j.maxFileMB; }).catch(() => {});
   await api('/api/devices', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: ME, type: /Android|iPhone/.test(navigator.userAgent) ? 'phone' : 'browser' }) });
   devices = await (await api('/api/devices')).json(); fillTargets();
   pushes = await (await api('/api/pushes?limit=300')).json(); lastId = pushes.length ? pushes[pushes.length - 1].id : 0;

@@ -11,6 +11,7 @@ async function init() {
     pushes = await (await PB.api('/api/pushes?limit=100')).json();
   } catch (e) { $('#list').innerHTML = '<div id="msgbox">Cannot reach server.<br>' + esc(e.message) + '</div>'; return; }
   fillTargets(); await render(); live();
+  PB.api('/api/ping').then(r => r.json()).then(j => { if (j.maxFileMB) maxMB = j.maxFileMB; }).catch(() => {});
 }
 function fillTargets() {
   $('#target').innerHTML = '<option value="">All devices</option>' + devices.filter(d => d.name !== cfg.device).map(d => `<option>${esc(d.name)}</option>`).join('');
@@ -57,9 +58,32 @@ async function sendText() {
   const t = $('#text').value.trim(); if (!t) return; $('#text').value = '';
   await PB.push(/^https?:\/\/\S+$/.test(t) ? { type: 'link', url: t, target: tgt() } : { type: 'note', body: t, target: tgt() });
 }
+let maxMB = 100;
+function showErr(m) { const e = $('#err'); e.textContent = m; e.style.display = 'block'; setTimeout(() => e.style.display = 'none', 6000); }
+const fmt = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
 async function upload(f) {
-  const r = await PB.api('/api/upload?name=' + encodeURIComponent(f.name || 'pasted-' + Date.now() + '.png'), { method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f });
-  if (!r.ok) return alert('Upload failed'); await PB.push({ type: 'file', file: await r.json(), target: tgt() });
+  const name = f.name || 'pasted-' + Date.now() + '.png';
+  if (f.size > maxMB * 1048576) return showErr(`"${name}" is ${fmt(f.size)}. Server limit is ${maxMB} MB.`);
+  const row = document.createElement('div'); row.className = 'up';
+  row.innerHTML = '<button title="Cancel">✕</button><span></span><div class="bar"><i></i></div>';
+  $('#ups').appendChild(row);
+  const label = row.querySelector('span'), bar = row.querySelector('i'); label.textContent = name + ' – 0%';
+  const res = await new Promise(resolve => {
+    const x = new XMLHttpRequest();
+    x.open('POST', cfg.server + '/api/upload?name=' + encodeURIComponent(name));
+    x.setRequestHeader('Authorization', 'Bearer ' + cfg.token);
+    x.setRequestHeader('Content-Type', f.type || 'application/octet-stream');
+    x.upload.onprogress = e => { if (e.lengthComputable) { const pc = Math.round(e.loaded / e.total * 100); bar.style.width = pc + '%'; label.textContent = `${name} – ${pc}% (${fmt(e.loaded)} / ${fmt(e.total)})`; } };
+    x.onload = () => { let j = {}; try { j = JSON.parse(x.responseText); } catch {} resolve({ ok: x.status === 200, status: x.status, j }); };
+    x.onerror = () => resolve({ ok: false, status: 0, j: {} });
+    x.onabort = () => resolve({ cancelled: true, j: {} });
+    row.querySelector('button').onclick = () => x.abort();
+    x.send(f);
+  });
+  row.remove();
+  if (res.cancelled) return;
+  if (!res.ok) return showErr(res.status === 413 ? (res.j.error || 'File too large') : res.status === 0 ? 'Upload failed: connection error (check proxy upload limit)' : 'Upload failed (' + res.status + ')');
+  await PB.push({ type: 'file', file: res.j, target: tgt() });
 }
 $('#go').onclick = sendText;
 $('#text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); } };

@@ -10,16 +10,28 @@ async function init() {
     devices = await (await PB.api('/api/devices')).json();
     pushes = await (await PB.api('/api/pushes?limit=100')).json();
   } catch (e) { $('#list').innerHTML = '<div id="msgbox">Cannot reach server.<br>' + esc(e.message) + '</div>'; return; }
-  fillTargets(); await render(); live();
+  fillTargets(); await render(); live(); loadFacets();
   PB.api('/api/ping').then(r => r.json()).then(j => { if (j.maxFileMB) maxMB = j.maxFileMB; }).catch(() => {});
 }
 function fillTargets() {
   $('#target').innerHTML = '<option value="">All devices</option>' + devices.filter(d => d.name !== cfg.device).map(d => `<option>${esc(d.name)}</option>`).join('');
 }
 const visible = p => !p.target || p.target === cfg.device || p.source === cfg.device;
+let results = [], ftimer;
+const filtering = () => $('#fq').value.trim() || $('#ftype').value || $('#fext').value;
+async function runSearch() {
+  if (!filtering()) return render();
+  const u = new URLSearchParams({ q: $('#fq').value.trim(), type: $('#ftype').value, ext: $('#fext').value, sort: 'asc', me: cfg.device, limit: 300 });
+  const r = await PB.api('/api/search?' + u); if (!r.ok) return;
+  results = (await r.json()).results; render();
+}
+async function loadFacets() {
+  try { const f = await (await PB.api('/api/facets')).json(); $('#fext').innerHTML = '<option value="">.ext</option>' + f.exts.map(e => `<option value="${esc(e.ext)}">.${esc(e.ext)} (${e.n})</option>`).join(''); } catch {}
+}
+['#fq', '#ftype', '#fext'].forEach(i => $(i).addEventListener('input', () => { clearTimeout(ftimer); ftimer = setTimeout(runSearch, 250); }));
 async function render() {
   const list = $('#list'); list.innerHTML = '';
-  const vis = pushes.filter(visible);
+  const vis = filtering() ? results : pushes.filter(visible);
   if (!vis.length) list.innerHTML = '<div id="msgbox">No pushes yet</div>';
   for (const p of vis) {
     const el = document.createElement('div'); el.className = 'msg' + (p.source === cfg.device ? ' mine' : '');
@@ -47,8 +59,8 @@ function live() {
   ws.onclose = () => $('#dot').classList.remove('on');
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
-    if (m.event === 'push' && !pushes.find(p => p.id === m.push.id)) { pushes.push(m.push); render(); }
-    else if (m.event === 'delete') { pushes = pushes.filter(p => p.id !== m.id); render(); }
+    if (m.event === 'push' && !pushes.find(p => p.id === m.push.id)) { pushes.push(m.push); filtering() ? runSearch() : render(); }
+    else if (m.event === 'delete') { pushes = pushes.filter(p => p.id !== m.id); filtering() ? runSearch() : render(); }
     else if (m.event === 'clear') { pushes = []; render(); }
     else if (m.event === 'devices') { devices = m.devices; fillTargets(); }
   };

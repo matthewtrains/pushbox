@@ -49,6 +49,12 @@ textarea{flex:1;resize:none;max-height:140px;border:1px solid var(--border);back
 .up .bar{height:6px;background:var(--bg);border-radius:3px;overflow:hidden;margin-top:3px}
 .up .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .1s}
 .up button{float:right;background:none;border:0;color:var(--muted);cursor:pointer}
+.sbtn.on{background:var(--accent);color:#fff}
+#filters{display:none;gap:6px;flex-wrap:wrap;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+#filters.show{display:flex}
+#filters input[type=search],#filters input[type=date]{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:6px 10px}
+#filters input[type=search]{flex:1 1 180px;min-width:0}
+#fcount{width:100%;font-size:12px;color:var(--muted)}
 .empty{margin:auto;color:var(--muted)}
 </style>
 </head>
@@ -57,8 +63,19 @@ textarea{flex:1;resize:none;max-height:140px;border:1px solid var(--border);back
   <span class="dot" id="dot" title="disconnected"></span>
   <h1>PushBox</h1>
   <select id="target" title="Send to"></select>
+  <button class="btn" id="sbtn" title="Search & filter">🔍</button>
   <button class="btn" id="menu" title="Settings">⋮</button>
 </header>
+<div id="filters">
+  <input type="search" id="fq" placeholder="Search text, links, filenames…">
+  <select id="ftype"><option value="">All types</option><option value="note">Notes</option><option value="link">Links</option><option value="file">Files</option><option value="image">Images</option></select>
+  <select id="fext"><option value="">Any extension</option></select>
+  <select id="fsrc"><option value="">Any device</option></select>
+  <select id="fsort"><option value="desc">Newest first</option><option value="asc">Oldest first</option></select>
+  <input type="date" id="ffrom" title="From"><input type="date" id="fto" title="To">
+  <button class="btn" id="fclear" type="button">Clear</button>
+  <div id="fcount"></div>
+</div>
 <div id="list"></div>
 <div id="ups"></div>
 <form id="send">
@@ -87,6 +104,34 @@ const fileUrl = (f, dl) => `/files/${f.id}?token=${encodeURIComponent(TOKEN)}${d
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
 
+// ---- search / filter ----
+let results = [], F = { q: '', type: '', ext: '', src: '', sort: 'desc', from: '', to: '' }, ftimer;
+const filtering = () => $('#filters').classList.contains('show') && (F.q || F.type || F.ext || F.src || F.from || F.to || F.sort === 'asc');
+async function runSearch() {
+  if (!filtering()) { $('#fcount').textContent = ''; return render(); }
+  const u = new URLSearchParams({ q: F.q, type: F.type, ext: F.ext, source: F.src, sort: F.sort, me: ME });
+  if (F.from) u.set('from', new Date(F.from + 'T00:00:00').getTime());
+  if (F.to) u.set('to', new Date(F.to + 'T23:59:59').getTime());
+  const r = await api('/api/search?' + u); if (!r.ok) return;
+  const j = await r.json(); results = j.results;
+  $('#fcount').textContent = j.total + ' result' + (j.total === 1 ? '' : 's') + (j.total > results.length ? ` (showing ${results.length})` : '');
+  render();
+}
+async function loadFacets() {
+  const r = await api('/api/facets'); if (!r.ok) return;
+  const f = await r.json();
+  $('#fext').innerHTML = '<option value="">Any extension</option>' + f.exts.map(e => `<option value="${esc(e.ext)}">.${esc(e.ext)} (${e.n})</option>`).join('');
+  $('#fext').value = F.ext;
+  $('#fsrc').innerHTML = '<option value="">Any device</option>' + f.sources.map(x => `<option>${esc(x)}</option>`).join('');
+  $('#fsrc').value = F.src;
+}
+function readFilters() { F = { q: $('#fq').value.trim(), type: $('#ftype').value, ext: $('#fext').value, src: $('#fsrc').value, sort: $('#fsort').value, from: $('#ffrom').value, to: $('#fto').value }; }
+function onFilter() { clearTimeout(ftimer); ftimer = setTimeout(() => { readFilters(); runSearch(); }, 250); }
+['#fq', '#ftype', '#fext', '#fsrc', '#fsort', '#ffrom', '#fto'].forEach(i => { $(i).addEventListener('input', onFilter); $(i).addEventListener('change', onFilter); });
+$('#fclear').onclick = () => { ['#fq', '#ffrom', '#fto'].forEach(i => $(i).value = ''); ['#ftype', '#fext', '#fsrc'].forEach(i => $(i).value = ''); $('#fsort').value = 'desc'; onFilter(); };
+$('#sbtn').onclick = () => { const f = $('#filters'); f.classList.toggle('show'); $('#sbtn').classList.toggle('on', f.classList.contains('show')); if (f.classList.contains('show')) { loadFacets(); $('#fq').focus(); } readFilters(); runSearch(); };
+addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 'f' && TOKEN) { e.preventDefault(); if (!$('#filters').classList.contains('show')) $('#sbtn').click(); else $('#fq').focus(); } });
+
 function showLogin(err) { $('#login').style.display = 'flex'; $('#loginErr').textContent = err || ''; $('#tok').value = TOKEN; $('#devname').value = ME; }
 $('#loginForm').onsubmit = async e => {
   e.preventDefault();
@@ -104,8 +149,8 @@ function render() {
   const list = $('#list');
   const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
   list.innerHTML = '';
-  const vis = pushes.filter(visible);
-  if (!vis.length) list.innerHTML = '<div class="empty">No pushes yet</div>';
+  const vis = filtering() ? results : pushes.filter(visible);
+  if (!vis.length) list.innerHTML = '<div class="empty">' + (filtering() ? 'No matches' : 'No pushes yet') + '</div>';
   let day = '';
   for (const p of vis) {
     const d = new Date(p.created), ds = d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
@@ -124,7 +169,8 @@ function render() {
     h += `<div class="meta"><span>${esc(p.source || '?')}${to}</span><span>${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button class="x" title="Delete" data-id="${p.id}">✕</button></div>`;
     el.innerHTML = h; list.appendChild(el);
   }
-  if (atBottom || !render.done) list.scrollTop = list.scrollHeight;
+  if (filtering()) list.scrollTop = F.sort === 'desc' ? 0 : list.scrollHeight;
+  else if (atBottom || !render.done) list.scrollTop = list.scrollHeight;
   render.done = true;
 }
 $('#list').onclick = async e => {
@@ -216,9 +262,9 @@ function connect() {
   ws.onclose = () => { $('#dot').classList.remove('on'); connect.t = setTimeout(connect, 3000); };
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
-    if (m.event === 'push') { if (!pushes.find(p => p.id === m.push.id)) { pushes.push(m.push); lastId = m.push.id; notify(m.push); render(); } }
-    else if (m.event === 'delete') { pushes = pushes.filter(p => p.id !== m.id); render(); }
-    else if (m.event === 'clear') { pushes = []; render(); }
+    if (m.event === 'push') { if (!pushes.find(p => p.id === m.push.id)) { pushes.push(m.push); lastId = m.push.id; notify(m.push); filtering() ? runSearch() : render(); } }
+    else if (m.event === 'delete') { pushes = pushes.filter(p => p.id !== m.id); filtering() ? runSearch() : render(); }
+    else if (m.event === 'clear') { pushes = []; results = []; filtering() ? runSearch() : render(); }
     else if (m.event === 'devices') { devices = m.devices; fillTargets(); }
   };
 }

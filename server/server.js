@@ -103,6 +103,44 @@ app.delete('/api/devices/:id', auth, (req, res) => {
 });
 
 // pushes
+const extOf = p => (p.file && p.file.name && p.file.name.includes('.')) ? p.file.name.split('.').pop().toLowerCase() : '';
+function visibleTo(p, me) { return !me || !p.target || p.target === me || p.source === me; }
+// search/filter: q, type(note|link|file|image), ext, source, me, from, to (ms), sort(asc|desc), limit
+app.get('/api/search', auth, (req, res) => {
+  const { q = '', type = '', ext = '', source = '', me = '', sort = 'desc' } = req.query;
+  const from = parseInt(req.query.from || '0', 10), to = parseInt(req.query.to || '0', 10);
+  const limit = Math.min(parseInt(req.query.limit || '500', 10), 2000);
+  const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+  const exts = String(ext).toLowerCase().split(',').map(x => x.replace(/^\./, '').trim()).filter(Boolean);
+  let out = db.pushes.filter(p => {
+    if (!visibleTo(p, me)) return false;
+    if (type === 'image' ? !(p.file && /^image\//.test(p.file.mime || '')) : type && p.type !== type) return false;
+    if (source && p.source !== source) return false;
+    if (exts.length && !exts.includes(extOf(p))) return false;
+    if (from && p.created < from) return false;
+    if (to && p.created > to) return false;
+    if (terms.length) {
+      const hay = [p.title, p.body, p.url, p.file && p.file.name, p.source, p.target].join(' ').toLowerCase();
+      if (!terms.every(t => hay.includes(t))) return false;
+    }
+    return true;
+  });
+  const total = out.length;
+  out = sort === 'asc' ? out.slice(0, limit) : out.slice(-limit).reverse();
+  res.json({ total, results: out });
+});
+app.get('/api/facets', auth, (req, res) => {
+  const exts = {}, sources = {};
+  for (const p of db.pushes) {
+    const e = extOf(p); if (e) exts[e] = (exts[e] || 0) + 1;
+    if (p.source) sources[p.source] = (sources[p.source] || 0) + 1;
+  }
+  res.json({
+    exts: Object.entries(exts).sort((a, b) => b[1] - a[1]).map(([ext, n]) => ({ ext, n })),
+    sources: Object.keys(sources),
+    counts: { note: db.pushes.filter(p => p.type === 'note').length, link: db.pushes.filter(p => p.type === 'link').length, file: db.pushes.filter(p => p.type === 'file').length },
+  });
+});
 app.get('/api/pushes', auth, (req, res) => {
   const after = parseInt(req.query.after || '0', 10);
   const limit = Math.min(parseInt(req.query.limit || '200', 10), 1000);

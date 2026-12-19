@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#4f46e5">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<title>PushBox</title>
+<style>
+:root{--bg:#f3f4f6;--panel:#fff;--text:#111827;--muted:#6b7280;--accent:#4f46e5;--mine:#4f46e5;--mine-t:#fff;--theirs:#fff;--border:#e5e7eb}
+@media(prefers-color-scheme:dark){:root{--bg:#0b1020;--panel:#111827;--text:#e5e7eb;--muted:#9ca3af;--theirs:#1f2937;--border:#1f2937}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--text);display:flex;flex-direction:column;height:100dvh}
+header{display:flex;align-items:center;gap:8px;padding:10px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+header h1{font-size:17px;margin:0;flex:1}
+header .dot{width:9px;height:9px;border-radius:50%;background:#ef4444}
+header .dot.on{background:#22c55e}
+button,select,input,textarea{font:inherit;color:inherit}
+.btn{background:none;border:1px solid var(--border);border-radius:8px;padding:6px 10px;cursor:pointer;color:var(--text)}
+.btn:hover{background:var(--bg)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+select{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:6px}
+#list{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px}
+.msg{max-width:min(80%,640px);padding:8px 12px;border-radius:14px;background:var(--theirs);border:1px solid var(--border);align-self:flex-start;word-break:break-word;position:relative}
+.msg.mine{align-self:flex-end;background:var(--mine);color:var(--mine-t);border-color:var(--mine)}
+.msg .meta{font-size:11px;opacity:.7;margin-top:4px;display:flex;gap:8px;align-items:center}
+.msg .title{font-weight:600}
+.msg a{color:inherit;text-decoration:underline}
+.msg .body{white-space:pre-wrap}
+.msg img{max-width:100%;max-height:320px;border-radius:8px;display:block;margin-top:4px}
+.msg .x{cursor:pointer;opacity:.0;margin-left:auto;background:none;border:0;color:inherit}
+.msg:hover .x,.msg:focus-within .x{opacity:.8}
+@media(hover:none){.msg .x{opacity:.6}}
+.file{display:flex;gap:8px;align-items:center;margin-top:4px}
+.day{align-self:center;color:var(--muted);font-size:12px;margin:6px 0}
+form#send{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:var(--panel);border-top:1px solid var(--border);align-items:flex-end}
+textarea{flex:1;resize:none;max-height:140px;border:1px solid var(--border);background:var(--bg);border-radius:18px;padding:9px 14px;outline:none}
+.round{width:40px;height:40px;border-radius:50%;border:0;background:var(--accent);color:#fff;font-size:18px;cursor:pointer;flex:none}
+.round.ghost{background:var(--bg);color:var(--text);border:1px solid var(--border)}
+#login{position:fixed;inset:0;background:var(--bg);display:none;align-items:center;justify-content:center;padding:20px;z-index:10}
+#login .card{background:var(--panel);padding:22px;border-radius:14px;border:1px solid var(--border);width:100%;max-width:360px;display:flex;flex-direction:column;gap:10px}
+#login input{padding:9px;border-radius:8px;border:1px solid var(--border);background:var(--bg)}
+#drop{position:fixed;inset:0;background:#4f46e5cc;color:#fff;display:none;align-items:center;justify-content:center;font-size:24px;z-index:9}
+.empty{margin:auto;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot" title="disconnected"></span>
+  <h1>PushBox</h1>
+  <select id="target" title="Send to"></select>
+  <button class="btn" id="menu" title="Settings">⋮</button>
+</header>
+<div id="list"></div>
+<form id="send">
+  <button type="button" class="round ghost" id="attach" title="Attach file">+</button>
+  <input type="file" id="file" hidden multiple>
+  <textarea id="text" rows="1" placeholder="Push a note, link or file…"></textarea>
+  <button class="round" title="Send">➤</button>
+</form>
+<div id="drop">Drop files to push</div>
+<div id="login"><form class="card" id="loginForm">
+  <h2 style="margin:0">PushBox</h2>
+  <input id="tok" type="password" placeholder="Access token" autocomplete="current-password" required>
+  <input id="devname" placeholder="This device's name (e.g. Pixel, Desktop)" required maxlength="40">
+  <div id="loginErr" style="color:#ef4444;font-size:13px"></div>
+  <button class="btn primary">Connect</button>
+</form></div>
+<script>
+const $ = s => document.querySelector(s);
+const ls = localStorage;
+let TOKEN = ls.token || '', ME = ls.device || '', pushes = [], devices = [], ws, lastId = 0;
+const api = (p, o = {}) => fetch(p, { ...o, headers: { Authorization: 'Bearer ' + TOKEN, ...(o.headers || {}) } });
+const isImg = m => /^image\//.test(m || '');
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+const fileUrl = (f, dl) => `/files/${f.id}?token=${encodeURIComponent(TOKEN)}${dl ? '&dl=1' : ''}`;
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+
+function showLogin(err) { $('#login').style.display = 'flex'; $('#loginErr').textContent = err || ''; $('#tok').value = TOKEN; $('#devname').value = ME; }
+$('#loginForm').onsubmit = async e => {
+  e.preventDefault();
+  TOKEN = $('#tok').value.trim(); ME = $('#devname').value.trim();
+  const r = await api('/api/ping').catch(() => null);
+  if (!r || !r.ok) return showLogin('Wrong token or server unreachable');
+  ls.token = TOKEN; ls.device = ME;
+  $('#login').style.display = 'none';
+  Notification.requestPermission && Notification.permission === 'default' && Notification.requestPermission();
+  start();
+};
+
+function visible(p) { return !p.target || p.target === ME || p.source === ME; }
+function render() {
+  const list = $('#list');
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  list.innerHTML = '';
+  const vis = pushes.filter(visible);
+  if (!vis.length) list.innerHTML = '<div class="empty">No pushes yet</div>';
+  let day = '';
+  for (const p of vis) {
+    const d = new Date(p.created), ds = d.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+    if (ds !== day) { day = ds; list.insertAdjacentHTML('beforeend', `<div class="day">${ds}</div>`); }
+    const el = document.createElement('div');
+    el.className = 'msg' + (p.source === ME ? ' mine' : '');
+    let h = '';
+    if (p.title) h += `<div class="title">${esc(p.title)}</div>`;
+    if (p.body) h += `<div class="body">${linkify(p.body)}</div>`;
+    if (p.url) h += `<div><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a></div>`;
+    if (p.file) {
+      if (isImg(p.file.mime)) h += `<a href="${fileUrl(p.file)}" target="_blank"><img loading="lazy" src="${fileUrl(p.file)}"></a>`;
+      h += `<div class="file">📎 <a href="${fileUrl(p.file, 1)}">${esc(p.file.name)}</a> <small>(${(p.file.size / 1024).toFixed(0)} KB)</small></div>`;
+    }
+    const to = p.target ? ` → ${esc(p.target)}` : '';
+    h += `<div class="meta"><span>${esc(p.source || '?')}${to}</span><span>${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button class="x" title="Delete" data-id="${p.id}">✕</button></div>`;
+    el.innerHTML = h; list.appendChild(el);
+  }
+  if (atBottom || !render.done) list.scrollTop = list.scrollHeight;
+  render.done = true;
+}
+$('#list').onclick = async e => {
+  const b = e.target.closest('.x'); if (!b) return;
+  await api('/api/pushes/' + b.dataset.id, { method: 'DELETE' });
+};
+function fillTargets() {
+  const sel = $('#target'), cur = sel.value;
+  sel.innerHTML = '<option value="">All devices</option>' + devices.filter(d => d.name !== ME).map(d => `<option>${esc(d.name)}</option>`).join('');
+  sel.value = cur;
+}
+async function send(p) {
+  p.source = ME; p.target = $('#target').value || null;
+  const r = await api('/api/pushes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
+  if (r.status === 401) showLogin('Token rejected');
+}
+async function upload(file) {
+  const r = await api('/api/upload?name=' + encodeURIComponent(file.name || 'pasted-' + Date.now() + '.png'), { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+  if (!r.ok) return alert('Upload failed: ' + (await r.text()));
+  const f = await r.json();
+  await send({ type: 'file', file: f });
+}
+$('#send').onsubmit = async e => {
+  e.preventDefault();
+  const t = $('#text').value.trim(); if (!t) return;
+  $('#text').value = ''; autoGrow();
+  if (/^https?:\/\/\S+$/.test(t)) await send({ type: 'link', url: t }); else await send({ type: 'note', body: t });
+};
+$('#text').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(pointer:coarse)').matches) { e.preventDefault(); $('#send').requestSubmit(); } });
+const autoGrow = () => { const t = $('#text'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; };
+$('#text').oninput = autoGrow;
+$('#attach').onclick = () => $('#file').click();
+$('#file').onchange = async e => { for (const f of e.target.files) await upload(f); e.target.value = ''; };
+addEventListener('paste', async e => { for (const it of e.clipboardData.items) if (it.kind === 'file') { const f = it.getAsFile(); if (f) await upload(f); } });
+let dc = 0;
+addEventListener('dragenter', e => { e.preventDefault(); dc++; $('#drop').style.display = 'flex'; });
+addEventListener('dragleave', () => { if (--dc <= 0) { dc = 0; $('#drop').style.display = 'none'; } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', async e => { e.preventDefault(); dc = 0; $('#drop').style.display = 'none'; for (const f of e.dataTransfer.files) await upload(f); });
+$('#menu').onclick = async () => {
+  const c = prompt('Type: "logout" to sign out, "clear" to delete ALL pushes, "rename" to change this device name, "forget NAME" to remove a device');
+  if (c === 'logout') { ls.clear(); location.reload(); }
+  else if (c === 'clear' && confirm('Delete every push?')) await api('/api/pushes', { method: 'DELETE' });
+  else if (c === 'rename') { const n = prompt('New name', ME); if (n) { ls.device = n.trim(); location.reload(); } }
+  else if (c && c.startsWith('forget ')) { const d = devices.find(x => x.name === c.slice(7).trim()); if (d) await api('/api/devices/' + d.id, { method: 'DELETE' }); }
+};
+
+function notify(p) {
+  if (p.source === ME || !visible(p) || document.hasFocus() && !document.hidden) return;
+  if (Notification.permission !== 'granted') return;
+  const title = p.title || (p.file ? p.file.name : p.url || p.body.slice(0, 60)) || 'PushBox';
+  const opts = { body: p.body || p.url || '', data: { url: p.url || (p.file ? fileUrl(p.file) : '') }, icon: '/icon-192.png', tag: 'pb' + p.id };
+  navigator.serviceWorker.ready.then(r => r.showNotification((p.source ? p.source + ': ' : '') + title, opts)).catch(() => new Notification(title, opts));
+}
+function connect() {
+  clearTimeout(connect.t);
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?token=' + encodeURIComponent(TOKEN));
+  ws.onopen = () => { $('#dot').classList.add('on'); $('#dot').title = 'connected'; sync(); };
+  ws.onclose = () => { $('#dot').classList.remove('on'); connect.t = setTimeout(connect, 3000); };
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.event === 'push') { if (!pushes.find(p => p.id === m.push.id)) { pushes.push(m.push); lastId = m.push.id; notify(m.push); render(); } }
+    else if (m.event === 'delete') { pushes = pushes.filter(p => p.id !== m.id); render(); }
+    else if (m.event === 'clear') { pushes = []; render(); }
+    else if (m.event === 'devices') { devices = m.devices; fillTargets(); }
+  };
+}
+async function sync() { // catch up after reconnect
+  const r = await api('/api/pushes?after=' + lastId); if (!r.ok) return;
+  const n = await r.json();
+  if (n.length) { for (const p of n) if (!pushes.find(x => x.id === p.id)) pushes.push(p); lastId = pushes[pushes.length - 1].id; render(); }
+}
+async function start() {
+  await api('/api/devices', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: ME, type: /Android|iPhone/.test(navigator.userAgent) ? 'phone' : 'browser' }) });
+  devices = await (await api('/api/devices')).json(); fillTargets();
+  pushes = await (await api('/api/pushes?limit=300')).json(); lastId = pushes.length ? pushes[pushes.length - 1].id : 0;
+  render(); connect();
+  // Android share target / ?text= links
+  const q = new URLSearchParams(location.search);
+  if (q.has('text') || q.has('url') || q.has('title')) {
+    let url = q.get('url') || '', text = q.get('text') || '';
+    if (!url) { const m = text.match(/https?:\/\/\S+/); if (m) { url = m[0]; text = text.replace(url, '').trim(); } }
+    await send({ type: url ? 'link' : 'note', title: q.get('title') || '', body: text, url });
+    history.replaceState(null, '', '/');
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (!ws || ws.readyState > 1) connect(); else sync(); } });
+if (TOKEN && ME) start(); else showLogin();
+</script>
+</body>
+</html>

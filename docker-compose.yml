@@ -1,0 +1,13 @@
+services:
+  pushbox:
+    image: ghcr.io/matthewtrains/pushbox:latest   # built by GitHub Actions; or use "build: ./server"
+    container_name: pushbox
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      AUTH_TOKEN: "change-me-to-a-long-random-string"
+      MAX_FILE_MB: "100"
+      RETENTION_DAYS: "0"   # 0 = keep forever
+    volumes:
+      - ./data:/data

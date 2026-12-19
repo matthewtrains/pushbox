@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8">
+<link rel="stylesheet" href="popup.css">
+<div id="top">
+  <b>PushBox</b><span id="dot"></span>
+  <select id="target"></select>
+  <button id="open" title="Open web UI">↗</button>
+  <button id="opt" title="Settings">⚙</button>
+</div>
+<div id="list"></div>
+<div id="bar">
+  <button id="page" title="Push current page">🔗</button>
+  <button id="attach" title="Attach file">+</button>
+  <input type="file" id="file" hidden multiple>
+  <textarea id="text" rows="1" placeholder="Push something…"></textarea>
+  <button id="go" class="go">➤</button>
+</div>
+<script src="common.js"></script>
+<script src="popup.js"></script>

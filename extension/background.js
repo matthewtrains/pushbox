@@ -69,8 +69,8 @@ const ITEMS = [
   ['shot', 'Push screenshot of tab', 'page'],
   ['tabs', 'Push all tabs in window', 'page'],
   ['link', 'Push this link', 'link'],
-  ['image', 'Push this image (link)', 'image'],
-  ['imagefile', 'Push image as file', 'image'],
+  ['image', 'Push this image', 'image'],
+  ['imagelink', 'Push image link only', 'image'],
   ['selection', 'Push selected text', 'selection'],
 ];
 function buildMenus() {
@@ -102,14 +102,20 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     if (kind === 'page') await PB.push({ ...base, type: 'link', title: tab.title, url: tab.url });
     else if (kind === 'link') await PB.push({ ...base, type: 'link', url: info.linkUrl, title: info.selectionText || '' });
-    else if (kind === 'image') await PB.push({ ...base, type: 'link', url: info.srcUrl, title: 'Image' });
+    else if (kind === 'imagelink') await PB.push({ ...base, type: 'link', url: info.srcUrl, title: 'Image' });
     else if (kind === 'selection') await PB.push({ ...base, type: 'note', body: info.selectionText, title: tab.title, url: tab.url });
-    else if (kind === 'imagefile') {
-      const r = await fetch(info.srcUrl);
-      if (!r.ok) throw new Error('Image fetch failed');
-      const blob = await r.blob();
-      const file = await PB.upload(blob, imageName(info.srcUrl, blob.type));
-      await PB.push({ ...base, type: 'file', title: tab.title, file });
+    else if (kind === 'image') {
+      let blob = null;
+      try {
+        const r = await fetch(info.srcUrl, { credentials: 'include' });
+        if (r.ok) blob = await r.blob();
+      } catch {}
+      if (blob && (blob.type || '').startsWith('image/')) {
+        const file = await PB.upload(blob, imageName(info.srcUrl, blob.type));
+        await PB.push({ ...base, type: 'file', title: tab.title, file });
+      } else {
+        await PB.push({ ...base, type: 'link', url: info.srcUrl, title: 'Image' });
+      }
     } else if (kind === 'shot') {
       const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
       const blob = await (await fetch(dataUrl)).blob();

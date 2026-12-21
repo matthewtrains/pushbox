@@ -10,11 +10,14 @@ async function init() {
     devices = await (await PB.api('/api/devices')).json();
     pushes = await (await PB.api('/api/pushes?limit=100')).json();
   } catch (e) { $('#list').innerHTML = '<div id="msgbox">Cannot reach server.<br>' + esc(e.message) + '</div>'; return; }
-  fillTargets(); await render(); live(); loadFacets();
+  chrome.storage.local.set({ unread: 0 }); // opening the popup marks everything read
+  fillTargets(cfg.defaultTarget || ''); await render(); live(); loadFacets();
   PB.api('/api/ping').then(r => r.json()).then(j => { if (j.maxFileMB) maxMB = j.maxFileMB; }).catch(() => {});
 }
-function fillTargets() {
-  $('#target').innerHTML = '<option value="">All devices</option>' + devices.filter(d => d.name !== cfg.device).map(d => `<option>${esc(d.name)}</option>`).join('');
+function fillTargets(want = $('#target').value) {
+  const sel = $('#target');
+  sel.innerHTML = '<option value="">All devices</option>' + devices.filter(d => d.name !== cfg.device).map(d => `<option>${esc(d.name)}</option>`).join('');
+  sel.value = [...sel.options].some(o => o.value === want) ? want : '';
 }
 const visible = p => !p.target || p.target === cfg.device || p.source === cfg.device;
 let results = [], ftimer;
@@ -51,7 +54,13 @@ async function render() {
 }
 $('#list').onclick = async e => {
   const a = e.target.closest('a[data-u]'); if (a) return chrome.tabs.create({ url: a.dataset.u });
-  const x = e.target.closest('.x'); if (x) await PB.api('/api/pushes/' + x.dataset.id, { method: 'DELETE' });
+  const x = e.target.closest('.x'); if (!x) return;
+  // two-step delete: first click arms the button, a second click within 3 s deletes
+  if (!x.classList.contains('armed')) {
+    x.classList.add('armed'); x.textContent = 'Delete?';
+    return setTimeout(() => { x.classList.remove('armed'); x.textContent = '✕'; }, 3000);
+  }
+  await PB.api('/api/pushes/' + x.dataset.id, { method: 'DELETE' });
 };
 function live() {
   ws = new WebSocket(cfg.server.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(cfg.token));

@@ -17,14 +17,15 @@ Housekeeping runs at startup and hourly: pushes older than `RETENTION_DAYS` are 
 The tests start `server.js` against a temporary data folder and exercise the API, uploads, WebSocket events, migration and housekeeping. GitHub Actions runs them on every push and pull request, and the Docker image is only built when they pass.
 
 ## 2. Browser extension (Chrome / Edge / Brave)
-Download `pushbox-extension-vX.Y.Z.zip` from the repo's **Releases** page and unzip it. Then go to `chrome://extensions`, enable Developer mode, choose Load unpacked, and select the unzipped folder (the one containing `manifest.json`). Open its Options page: server URL, token, device name -> Save & test.
+Download `pushbox-extension-vX.Y.Z.zip` from the repo's **Releases** page and unzip it. Then go to `chrome://extensions`, enable Developer mode, choose Load unpacked, and select the unzipped folder (the one containing `manifest.json`). Open its Options page: server URL, token, device name, optional default device -> Save & test.
 
 Actions:
-- Toolbar icon: chat popup.
+- Toolbar icon: chat popup. The icon shows a count of unread pushes (cleared when you open the popup), or `!` while disconnected. Deleting a push takes two clicks.
 - Right-click a page: push page, push screenshot of tab, push all tabs in window.
-- Right-click a link, image or selected text: push link, push image (link or as an uploaded file), push selected text. Each can target all devices or one device.
-- Alt+Shift+P pushes the current tab.
-- Incoming push notifications have Open and Copy buttons.
+- Right-click a link, image or selected text: push link, push image (link or as an uploaded file), push selected text. Each can target all devices or one device; the default device is marked.
+- Alt+Shift+P pushes the current tab and Alt+Shift+V pushes clipboard text (a URL becomes a link), both to the default device. Change keys at `chrome://extensions/shortcuts`.
+- Incoming push notifications have Open and Copy buttons, and image pushes show a preview.
+- Pushes that arrive while the browser is closed or offline are notified when it reconnects (one summary notification if more than 3).
 
 ## 3. Releasing the extension
 Push a tag and GitHub Actions builds the zip and attaches it to a new release (the manifest version is set from the tag). The Docker image is built from the same tag.

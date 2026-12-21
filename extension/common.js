@@ -1,6 +1,6 @@
 const PB = {
   async cfg() {
-    const c = await chrome.storage.local.get(['server', 'token', 'device']);
+    const c = await chrome.storage.local.get(['server', 'token', 'device', 'defaultTarget']);
     if (c.server) c.server = c.server.replace(/\/+$/, '');
     return c;
   },

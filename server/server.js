@@ -1,9 +1,10 @@
-// PushBox - self-hosted Pushbullet-style server
+// PushBox - self-hosted Pushbullet-style server (SQLite storage)
 const express = require('express');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { DatabaseSync } = require('node:sqlite');
 const { WebSocketServer } = require('ws');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
@@ -19,30 +20,76 @@ if (!TOKEN || TOKEN.length < 8) {
   process.exit(1);
 }
 
-// ---------- tiny JSON store ----------
-const DB = path.join(DATA, 'db.json');
-let db = { seq: 0, pushes: [], devices: [] };
-try { db = JSON.parse(fs.readFileSync(DB, 'utf8')); } catch {}
-let saveTimer = null;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    const tmp = DB + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(db));
-    fs.renameSync(tmp, DB);
-  }, 200);
+// ---------- SQLite store ----------
+const db = new DatabaseSync(path.join(DATA, 'pushbox.db'));
+db.exec(`
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+CREATE TABLE IF NOT EXISTS pushes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  file_id TEXT, file_name TEXT, file_size INTEGER, file_mime TEXT,
+  ext TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '',
+  target TEXT,
+  created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pushes_created ON pushes(created);
+CREATE INDEX IF NOT EXISTS pushes_file ON pushes(file_id);
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  type TEXT NOT NULL DEFAULT 'other',
+  created INTEGER NOT NULL,
+  lastSeen INTEGER
+);
+`);
+
+const COLS = 'id,type,title,body,url,file_id,file_name,file_size,file_mime,source,target,created';
+const toPush = r => ({
+  id: r.id, type: r.type, title: r.title, body: r.body, url: r.url,
+  file: r.file_id ? { id: r.file_id, name: r.file_name, size: r.file_size, mime: r.file_mime } : null,
+  source: r.source, target: r.target, created: r.created,
+});
+const extOfName = n => (n && n.includes('.')) ? n.split('.').pop().toLowerCase() : '';
+const insertPush = db.prepare(`INSERT INTO pushes (id,type,title,body,url,file_id,file_name,file_size,file_mime,ext,source,target,created) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+function addPush(p) {
+  const f = p.file;
+  const r = insertPush.run(p.id ?? null, p.type, p.title || '', p.body || '', p.url || '',
+    f ? f.id : null, f ? f.name : null, f ? (f.size ?? null) : null, f ? (f.mime ?? null) : null,
+    f ? extOfName(f.name) : '', p.source || '', p.target || null, p.created || Date.now());
+  return Number(r.lastInsertRowid);
+}
+const getPush = id => { const r = db.prepare(`SELECT ${COLS} FROM pushes WHERE id = ?`).get(id); return r ? toPush(r) : null; };
+const allDevices = () => db.prepare('SELECT id,name,type,created,lastSeen FROM devices ORDER BY created').all().map(d => ({ ...d }));
+
+// one-time import of the old db.json
+const OLD = path.join(DATA, 'db.json');
+if (fs.existsSync(OLD) && db.prepare('SELECT COUNT(*) c FROM pushes').get().c === 0) {
+  try {
+    const old = JSON.parse(fs.readFileSync(OLD, 'utf8'));
+    db.exec('BEGIN');
+    for (const p of old.pushes || []) addPush(p);
+    const insDev = db.prepare('INSERT OR IGNORE INTO devices (id,name,type,created,lastSeen) VALUES (?,?,?,?,?)');
+    for (const d of old.devices || []) insDev.run(d.id, d.name, d.type || 'other', d.created || Date.now(), d.lastSeen ?? null);
+    db.exec('COMMIT');
+    fs.renameSync(OLD, OLD + '.migrated');
+    console.log(`Imported ${(old.pushes || []).length} pushes from db.json`);
+  } catch (e) { try { db.exec('ROLLBACK'); } catch {} console.error('db.json import failed:', e.message); }
+}
+
+function removeFile(p) {
+  if (p.file && p.file.id) fs.unlink(path.join(FILES, p.file.id), () => {});
 }
 function purge() {
   if (!RETENTION_DAYS) return;
   const cutoff = Date.now() - RETENTION_DAYS * 864e5;
-  const keep = [];
-  for (const p of db.pushes) {
-    if (p.created < cutoff) removeFile(p); else keep.push(p);
-  }
-  db.pushes = keep; save();
-}
-function removeFile(p) {
-  if (p.file && p.file.id) fs.unlink(path.join(FILES, p.file.id), () => {});
+  const old = db.prepare(`SELECT ${COLS} FROM pushes WHERE created < ?`).all(cutoff).map(toPush);
+  for (const p of old) removeFile(p);
+  db.prepare('DELETE FROM pushes WHERE created < ?').run(cutoff);
 }
 setInterval(purge, 3600e3); purge();
 
@@ -80,31 +127,29 @@ function broadcast(msg) {
   for (const c of clients) if (c.readyState === 1) c.send(s);
 }
 
+app.get('/healthz', (req, res) => { db.prepare('SELECT 1').get(); res.send('ok'); });
 app.get('/api/ping', auth, (req, res) => res.json({ ok: true, maxFileMB: MAX_FILE_MB }));
 
 // devices
-app.get('/api/devices', auth, (req, res) => res.json(db.devices));
+app.get('/api/devices', auth, (req, res) => res.json(allDevices()));
 app.post('/api/devices', auth, express.json(), (req, res) => {
-  const name = String(req.body.name || '').trim().slice(0, 40);
+  const name = String((req.body || {}).name || '').trim().slice(0, 40);
   if (!name) return res.status(400).json({ error: 'name required' });
-  let d = db.devices.find(x => x.name.toLowerCase() === name.toLowerCase());
-  if (!d) {
-    d = { id: crypto.randomUUID(), name, type: String(req.body.type || 'other').slice(0, 20), created: Date.now() };
-    db.devices.push(d);
-  }
-  d.lastSeen = Date.now();
-  save(); broadcast({ event: 'devices', devices: db.devices });
-  res.json(d);
+  const now = Date.now();
+  const d = db.prepare('SELECT id FROM devices WHERE name = ?').get(name);
+  if (d) db.prepare('UPDATE devices SET lastSeen = ? WHERE id = ?').run(now, d.id);
+  else db.prepare('INSERT INTO devices (id,name,type,created,lastSeen) VALUES (?,?,?,?,?)')
+    .run(crypto.randomUUID(), name, String(req.body.type || 'other').slice(0, 20), now, now);
+  const row = { ...db.prepare('SELECT id,name,type,created,lastSeen FROM devices WHERE name = ?').get(name) };
+  broadcast({ event: 'devices', devices: allDevices() });
+  res.json(row);
 });
 app.delete('/api/devices/:id', auth, (req, res) => {
-  db.devices = db.devices.filter(d => d.id !== req.params.id);
-  save(); broadcast({ event: 'devices', devices: db.devices });
+  db.prepare('DELETE FROM devices WHERE id = ?').run(req.params.id);
+  broadcast({ event: 'devices', devices: allDevices() });
   res.json({ ok: true });
 });
 
-// pushes
-const extOf = p => (p.file && p.file.name && p.file.name.includes('.')) ? p.file.name.split('.').pop().toLowerCase() : '';
-function visibleTo(p, me) { return !me || !p.target || p.target === me || p.source === me; }
 // search/filter: q, type(note|link|file|image), ext, source, me, from, to (ms), sort(asc|desc), limit
 app.get('/api/search', auth, (req, res) => {
   const { q = '', type = '', ext = '', source = '', me = '', sort = 'desc' } = req.query;
@@ -112,72 +157,68 @@ app.get('/api/search', auth, (req, res) => {
   const limit = Math.min(parseInt(req.query.limit || '500', 10), 2000);
   const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean);
   const exts = String(ext).toLowerCase().split(',').map(x => x.replace(/^\./, '').trim()).filter(Boolean);
-  let out = db.pushes.filter(p => {
-    if (!visibleTo(p, me)) return false;
-    if (type === 'image' ? !(p.file && /^image\//.test(p.file.mime || '')) : type && p.type !== type) return false;
-    if (source && p.source !== source) return false;
-    if (exts.length && !exts.includes(extOf(p))) return false;
-    if (from && p.created < from) return false;
-    if (to && p.created > to) return false;
-    if (terms.length) {
-      const hay = [p.title, p.body, p.url, p.file && p.file.name, p.source, p.target].join(' ').toLowerCase();
-      if (!terms.every(t => hay.includes(t))) return false;
-    }
-    return true;
-  });
-  const total = out.length;
-  out = sort === 'asc' ? out.slice(0, limit) : out.slice(-limit).reverse();
-  res.json({ total, results: out });
+  const w = [], a = [];
+  if (me) { w.push('(target IS NULL OR target = ? OR source = ?)'); a.push(String(me), String(me)); }
+  if (type === 'image') w.push(`file_mime LIKE 'image/%'`);
+  else if (type) { w.push('type = ?'); a.push(String(type)); }
+  if (source) { w.push('source = ?'); a.push(String(source)); }
+  if (exts.length) { w.push(`ext IN (${exts.map(() => '?').join(',')})`); a.push(...exts); }
+  if (from) { w.push('created >= ?'); a.push(from); }
+  if (to) { w.push('created <= ?'); a.push(to); }
+  for (const t of terms) {
+    w.push(`(title||' '||body||' '||url||' '||coalesce(file_name,'')||' '||source||' '||coalesce(target,'')) LIKE ? ESCAPE '\\'`);
+    a.push('%' + t.replace(/[\\%_]/g, '\\$&') + '%');
+  }
+  const where = w.length ? 'WHERE ' + w.join(' AND ') : '';
+  const total = db.prepare(`SELECT COUNT(*) c FROM pushes ${where}`).get(...a).c;
+  const rows = db.prepare(`SELECT ${COLS} FROM pushes ${where} ORDER BY id ${sort === 'asc' ? 'ASC' : 'DESC'} LIMIT ?`).all(...a, limit);
+  res.json({ total, results: rows.map(toPush) });
 });
 app.get('/api/facets', auth, (req, res) => {
-  const exts = {}, sources = {};
-  for (const p of db.pushes) {
-    const e = extOf(p); if (e) exts[e] = (exts[e] || 0) + 1;
-    if (p.source) sources[p.source] = (sources[p.source] || 0) + 1;
-  }
-  res.json({
-    exts: Object.entries(exts).sort((a, b) => b[1] - a[1]).map(([ext, n]) => ({ ext, n })),
-    sources: Object.keys(sources),
-    counts: { note: db.pushes.filter(p => p.type === 'note').length, link: db.pushes.filter(p => p.type === 'link').length, file: db.pushes.filter(p => p.type === 'file').length },
-  });
+  const exts = db.prepare(`SELECT ext, COUNT(*) n FROM pushes WHERE ext != '' GROUP BY ext ORDER BY n DESC`).all().map(r => ({ ext: r.ext, n: r.n }));
+  const sources = db.prepare(`SELECT DISTINCT source FROM pushes WHERE source != ''`).all().map(r => r.source);
+  const counts = { note: 0, link: 0, file: 0 };
+  for (const r of db.prepare('SELECT type, COUNT(*) n FROM pushes GROUP BY type').all()) counts[r.type] = r.n;
+  res.json({ exts, sources, counts });
 });
 app.get('/api/pushes', auth, (req, res) => {
   const after = parseInt(req.query.after || '0', 10);
   const limit = Math.min(parseInt(req.query.limit || '200', 10), 1000);
-  let list = db.pushes.filter(p => p.id > after);
-  if (!after) list = list.slice(-limit);
-  res.json(list);
+  const rows = after
+    ? db.prepare(`SELECT ${COLS} FROM pushes WHERE id > ? ORDER BY id ASC`).all(after)
+    : db.prepare(`SELECT * FROM (SELECT ${COLS} FROM pushes ORDER BY id DESC LIMIT ?) ORDER BY id ASC`).all(limit);
+  res.json(rows.map(toPush));
 });
 app.post('/api/pushes', auth, express.json({ limit: '1mb' }), (req, res) => {
   const b = req.body || {};
   const type = ['note', 'link', 'file'].includes(b.type) ? b.type : (b.url ? 'link' : 'note');
   const push = {
-    id: ++db.seq,
     type,
     title: String(b.title || '').slice(0, 300),
     body: String(b.body || '').slice(0, 20000),
     url: String(b.url || '').slice(0, 4000),
-    file: b.file && b.file.id ? b.file : null,
+    file: b.file && b.file.id ? { id: String(b.file.id), name: String(b.file.name || 'file').slice(0, 200), size: Number(b.file.size) || 0, mime: String(b.file.mime || '') } : null,
     source: String(b.source || '').slice(0, 40),
     target: b.target ? String(b.target).slice(0, 40) : null, // device name, null = all
     created: Date.now(),
   };
   if (!push.body && !push.url && !push.file) return res.status(400).json({ error: 'empty push' });
-  db.pushes.push(push); save();
-  broadcast({ event: 'push', push });
-  res.json(push);
+  const saved = getPush(addPush(push));
+  broadcast({ event: 'push', push: saved });
+  res.json(saved);
 });
 app.delete('/api/pushes/:id', auth, (req, res) => {
   const id = parseInt(req.params.id, 10);
-  const p = db.pushes.find(x => x.id === id);
+  const p = getPush(id);
   if (p) removeFile(p);
-  db.pushes = db.pushes.filter(x => x.id !== id);
-  save(); broadcast({ event: 'delete', id });
+  db.prepare('DELETE FROM pushes WHERE id = ?').run(id);
+  broadcast({ event: 'delete', id });
   res.json({ ok: true });
 });
 app.delete('/api/pushes', auth, (req, res) => {
-  db.pushes.forEach(removeFile); db.pushes = [];
-  save(); broadcast({ event: 'clear' });
+  for (const r of db.prepare('SELECT file_id FROM pushes WHERE file_id IS NOT NULL').all()) removeFile({ file: { id: r.file_id } });
+  db.exec('DELETE FROM pushes');
+  broadcast({ event: 'clear' });
   res.json({ ok: true });
 });
 
@@ -203,11 +244,13 @@ app.post('/api/upload', auth, (req, res) => {
   out.on('error', () => { if (!res.headersSent) res.status(500).json({ error: 'write failed' }); });
 });
 app.get('/files/:id', auth, (req, res) => {
-  const p = db.pushes.find(x => x.file && x.file.id === req.params.id);
-  if (!p || !/^[0-9a-f-]{36}$/.test(req.params.id)) return res.sendStatus(404);
-  res.set('Content-Type', p.file.mime || 'application/octet-stream');
-  const inline = /^(image|video|audio)\//.test(p.file.mime || '') && !req.query.dl;
-  res.set('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(p.file.name)}`);
+  if (!/^[0-9a-f-]{36}$/.test(req.params.id)) return res.sendStatus(404);
+  const r = db.prepare('SELECT file_name, file_mime FROM pushes WHERE file_id = ? LIMIT 1').get(req.params.id);
+  if (!r) return res.sendStatus(404);
+  const mime = r.file_mime || 'application/octet-stream';
+  res.set('Content-Type', mime);
+  const inline = /^(image|video|audio)\//.test(mime) && !req.query.dl;
+  res.set('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(r.file_name || 'file')}`);
   res.set('X-Content-Type-Options', 'nosniff');
   res.sendFile(path.join(FILES, req.params.id));
 });
@@ -238,5 +281,8 @@ setInterval(() => {
     ws.alive = false; ws.ping(); ws.send('{"event":"ping"}'); // app-level msg keeps MV3 worker alive
   }
 }, 20000);
+
+function shutdown() { try { db.close(); } catch {} process.exit(0); }
+process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 
 server.listen(PORT, () => console.log(`PushBox listening on :${PORT}`));

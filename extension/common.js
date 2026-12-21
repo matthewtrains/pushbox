@@ -16,6 +16,11 @@ const PB = {
     if (!r.ok) throw new Error('Push failed (' + r.status + ')');
     return r.json();
   },
+  async upload(blob, name) {
+    const r = await PB.api('/api/upload?name=' + encodeURIComponent(name), { method: 'POST', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob });
+    if (!r.ok) throw new Error('Upload failed (' + r.status + ')');
+    return r.json();
+  },
   async register() {
     const c = await PB.cfg();
     if (!c.device) return;

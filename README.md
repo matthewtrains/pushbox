@@ -1,18 +1,31 @@
-# PushBox – self-hosted Pushbullet alternative
+# PushBox - self-hosted Pushbullet alternative
 
 ## 1. Run the server
 1. Edit `AUTH_TOKEN` in `docker-compose.yml` (long random string, e.g. `openssl rand -hex 24`).
-2. `docker compose up -d --build`
+2. `docker compose up -d --build` (or pull the prebuilt image from GHCR).
 3. Open `http://<server-ip>:8080`, enter the token and a name for the device, and you're in.
 
-Data (pushes + uploaded files) lives in `./data`. Optional env vars: `MAX_FILE_MB`, `RETENTION_DAYS`, `PORT`.
+Data lives in `./data`: `pushbox.db` (SQLite) plus `files/` for uploads. Existing `db.json` data is imported automatically on first start and renamed to `db.json.migrated`. Optional env vars: `MAX_FILE_MB`, `RETENTION_DAYS`, `PORT`. `/healthz` is used by the Docker healthcheck.
 
 ## 2. Browser extension (Chrome / Edge / Brave)
-1. `chrome://extensions` → enable Developer mode → Load unpacked → select the `extension` folder.
-2. Open its Options page: server URL, token, device name → Save & test.
-3. Click the toolbar icon for the chat popup. Right-click pages, links, images or selected text → "Push …" to a device. Shortcut: Alt+Shift+P pushes the current tab.
+Download `pushbox-extension-vX.Y.Z.zip` from the repo's **Releases** page and unzip it. Then go to `chrome://extensions`, enable Developer mode, choose Load unpacked, and select the unzipped folder (the one containing `manifest.json`). Open its Options page: server URL, token, device name -> Save & test.
 
-## 3. Android
-Open your server URL in Chrome → menu → Install app / Add to Home screen. It then shows in Android's Share sheet, so you can share links and text straight to PushBox.
+Actions:
+- Toolbar icon: chat popup.
+- Right-click a page: push page, push screenshot of tab, push all tabs in window.
+- Right-click a link, image or selected text: push link, push image (link or as an uploaded file), push selected text. Each can target all devices or one device.
+- Alt+Shift+P pushes the current tab.
+- Incoming push notifications have Open and Copy buttons.
 
-Note: serve over HTTPS (reverse proxy such as Nginx Proxy Manager/Caddy/Cloudflare Tunnel) for installability and for the share target. Phone notifications only fire while the app is open or recently active; true background push would need Web Push or ntfy/UnifiedPush.
+## 3. Releasing the extension
+Push a tag and GitHub Actions builds the zip and attaches it to a new release (the manifest version is set from the tag). The Docker image is built from the same tag.
+
+    git tag v1.1.0
+    git push origin v1.1.0
+
+Tags must look like `v1.2.3` (numbers only) because Chrome requires numeric versions.
+
+## 4. Android
+Open your server URL in Chrome -> menu -> Install app / Add to Home screen. It then shows in Android's Share sheet, so you can share links and text straight to PushBox.
+
+Serve over HTTPS (Nginx Proxy Manager, Caddy, Cloudflare Tunnel) for installability and the share target. Phone notifications only fire while the app is open or recently active; true background push would need Web Push or ntfy/UnifiedPush.

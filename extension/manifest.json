@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "PushBox",
-  "version": "1.0.0",
-  "description": "Push notes, links and files to your self-hosted PushBox server and receive them as notifications.",
-  "permissions": ["storage", "notifications", "contextMenus", "activeTab", "alarms", "clipboardWrite"],
+  "version": "1.1.0",
+  "description": "Push notes, links, screenshots and files to your self-hosted PushBox server and receive them as notifications.",
+  "permissions": ["storage", "notifications", "contextMenus", "activeTab", "alarms", "clipboardWrite", "tabs", "offscreen"],
   "host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html", "default_title": "PushBox", "default_icon": { "16": "icons/16.png", "48": "icons/48.png" } },

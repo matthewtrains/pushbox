@@ -160,7 +160,8 @@ function render() {
     let h = '';
     if (p.title) h += `<div class="title">${esc(p.title)}</div>`;
     if (p.body) h += `<div class="body">${linkify(p.body)}</div>`;
-    if (p.url) h += `<div><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a></div>`;
+    // only link real web/mail URLs: a pushed javascript: URL would run on this origin when clicked
+    if (p.url) h += /^(https?|mailto|ftp|magnet):/i.test(p.url) ? `<div><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a></div>` : `<div>${esc(p.url)}</div>`;
     if (p.file) {
       if (isImg(p.file.mime)) h += `<a href="${fileUrl(p.file)}" target="_blank"><img loading="lazy" src="${fileUrl(p.file)}"></a>`;
       h += `<div class="file">📎 <a href="${fileUrl(p.file, 1)}">${esc(p.file.name)}</a> <small>(${(p.file.size / 1024).toFixed(0)} KB)</small></div>`;

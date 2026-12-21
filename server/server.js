@@ -81,17 +81,32 @@ if (fs.existsSync(OLD) && db.prepare('SELECT COUNT(*) c FROM pushes').get().c ==
   } catch (e) { try { db.exec('ROLLBACK'); } catch {} console.error('db.json import failed:', e.message); }
 }
 
-function removeFile(p) {
-  if (p.file && p.file.id) fs.unlink(path.join(FILES, p.file.id), () => {});
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ORPHAN_GRACE_MS = 24 * 3600e3; // uploads never attached to a push are deleted after this
+// Delete a stored file once no push references it (several pushes may share one file).
+function releaseFile(fileId) {
+  if (!fileId || !UUID_RE.test(fileId)) return;
+  if (db.prepare('SELECT 1 FROM pushes WHERE file_id = ? LIMIT 1').get(fileId)) return;
+  fs.unlink(path.join(FILES, fileId), () => {});
+}
+function deleteWhere(where, ...args) {
+  const ids = db.prepare(`SELECT DISTINCT file_id FROM pushes WHERE file_id IS NOT NULL AND ${where}`).all(...args).map(r => r.file_id);
+  db.prepare(`DELETE FROM pushes WHERE ${where}`).run(...args);
+  for (const id of ids) releaseFile(id);
 }
 function purge() {
-  if (!RETENTION_DAYS) return;
-  const cutoff = Date.now() - RETENTION_DAYS * 864e5;
-  const old = db.prepare(`SELECT ${COLS} FROM pushes WHERE created < ?`).all(cutoff).map(toPush);
-  for (const p of old) removeFile(p);
-  db.prepare('DELETE FROM pushes WHERE created < ?').run(cutoff);
+  if (RETENTION_DAYS) deleteWhere('created < ?', Date.now() - RETENTION_DAYS * 864e5);
 }
-setInterval(purge, 3600e3); purge();
+function sweepOrphans() {
+  const known = new Set(db.prepare('SELECT DISTINCT file_id FROM pushes WHERE file_id IS NOT NULL').all().map(r => r.file_id));
+  const cutoff = Date.now() - ORPHAN_GRACE_MS;
+  for (const f of fs.readdirSync(FILES)) {
+    if (known.has(f)) continue;
+    try { if (fs.statSync(path.join(FILES, f)).mtimeMs < cutoff) fs.unlinkSync(path.join(FILES, f)); } catch {}
+  }
+}
+function housekeeping() { try { purge(); sweepOrphans(); } catch (e) { console.error('housekeeping failed:', e.message); } }
+setInterval(housekeeping, 3600e3).unref(); housekeeping();
 
 // ---------- app ----------
 const app = express();
@@ -197,7 +212,7 @@ app.post('/api/pushes', auth, express.json({ limit: '1mb' }), (req, res) => {
     title: String(b.title || '').slice(0, 300),
     body: String(b.body || '').slice(0, 20000),
     url: String(b.url || '').slice(0, 4000),
-    file: b.file && b.file.id ? { id: String(b.file.id), name: String(b.file.name || 'file').slice(0, 200), size: Number(b.file.size) || 0, mime: String(b.file.mime || '') } : null,
+    file: b.file && UUID_RE.test(String(b.file.id || '')) ? { id: String(b.file.id), name: String(b.file.name || 'file').slice(0, 200), size: Number(b.file.size) || 0, mime: String(b.file.mime || '') } : null,
     source: String(b.source || '').slice(0, 40),
     target: b.target ? String(b.target).slice(0, 40) : null, // device name, null = all
     created: Date.now(),
@@ -209,15 +224,12 @@ app.post('/api/pushes', auth, express.json({ limit: '1mb' }), (req, res) => {
 });
 app.delete('/api/pushes/:id', auth, (req, res) => {
   const id = parseInt(req.params.id, 10);
-  const p = getPush(id);
-  if (p) removeFile(p);
-  db.prepare('DELETE FROM pushes WHERE id = ?').run(id);
+  deleteWhere('id = ?', id);
   broadcast({ event: 'delete', id });
   res.json({ ok: true });
 });
 app.delete('/api/pushes', auth, (req, res) => {
-  for (const r of db.prepare('SELECT file_id FROM pushes WHERE file_id IS NOT NULL').all()) removeFile({ file: { id: r.file_id } });
-  db.exec('DELETE FROM pushes');
+  deleteWhere('1');
   broadcast({ event: 'clear' });
   res.json({ ok: true });
 });
@@ -225,26 +237,32 @@ app.delete('/api/pushes', auth, (req, res) => {
 // files: raw body upload
 app.post('/api/upload', auth, (req, res) => {
   const name = path.basename(String(req.query.name || 'file')).slice(0, 200) || 'file';
+  const max = MAX_FILE_MB * 1024 * 1024;
+  const tooBig = () => {
+    res.status(413).set('Connection', 'close').json({ error: `File too large. Limit is ${MAX_FILE_MB} MB.` });
+    res.on('finish', () => req.destroy());
+  };
+  // Reject on Content-Length before touching the disk.
+  if (parseInt(req.headers['content-length'] || '0', 10) > max) return tooBig();
   const id = crypto.randomUUID();
   const dest = path.join(FILES, id);
   const out = fs.createWriteStream(dest);
-  const max = MAX_FILE_MB * 1024 * 1024;
-  let size = 0, aborted = false;
-  const tooBig = () => res.status(413).set('Connection', 'close').json({ error: `File too large. Limit is ${MAX_FILE_MB} MB.` });
-  if (parseInt(req.headers['content-length'] || '0', 10) > max) { out.destroy(); fs.unlink(dest, () => {}); tooBig(); return res.on('finish', () => req.destroy()); }
-  req.on('data', c => {
-    size += c.length;
-    if (size > max && !aborted) { aborted = true; out.destroy(); fs.unlink(dest, () => {}); tooBig(); res.on('finish', () => req.destroy()); }
-  });
+  let size = 0, failed = false;
+  // Unlink only after the stream has closed: unlinking earlier can run before the
+  // file is even opened (leaving an orphan) and fails on Windows while it is open.
+  out.on('close', () => { if (failed) fs.unlink(dest, () => {}); });
+  const discard = () => { if (failed) return false; failed = true; req.unpipe(out); out.destroy(); return true; };
+  req.on('data', c => { size += c.length; if (size > max && discard()) tooBig(); });
+  req.on('close', () => { if (!req.readableEnded) discard(); }); // client went away mid-upload
   req.pipe(out);
   out.on('finish', () => {
-    if (aborted) return;
+    if (failed) return;
     res.json({ id, name, size, mime: req.headers['content-type'] || 'application/octet-stream' });
   });
-  out.on('error', () => { if (!res.headersSent) res.status(500).json({ error: 'write failed' }); });
+  out.on('error', () => { discard(); if (!res.headersSent) res.status(500).json({ error: 'write failed' }); });
 });
 app.get('/files/:id', auth, (req, res) => {
-  if (!/^[0-9a-f-]{36}$/.test(req.params.id)) return res.sendStatus(404);
+  if (!UUID_RE.test(req.params.id)) return res.sendStatus(404);
   const r = db.prepare('SELECT file_name, file_mime FROM pushes WHERE file_id = ? LIMIT 1').get(req.params.id);
   if (!r) return res.sendStatus(404);
   const mime = r.file_mime || 'application/octet-stream';
@@ -252,6 +270,9 @@ app.get('/files/:id', auth, (req, res) => {
   const inline = /^(image|video|audio)\//.test(mime) && !req.query.dl;
   res.set('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(r.file_name || 'file')}`);
   res.set('X-Content-Type-Options', 'nosniff');
+  // Files are untrusted (e.g. an SVG pushed from a web page). Opened directly they would run
+  // scripts on this origin and could read the token from localStorage; sandbox them.
+  res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
   res.sendFile(path.join(FILES, req.params.id));
 });
 

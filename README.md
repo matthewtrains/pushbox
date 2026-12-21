@@ -7,6 +7,15 @@
 
 Data lives in `./data`: `pushbox.db` (SQLite) plus `files/` for uploads. Existing `db.json` data is imported automatically on first start and renamed to `db.json.migrated`. Optional env vars: `MAX_FILE_MB`, `RETENTION_DAYS`, `PORT`. `/healthz` is used by the Docker healthcheck.
 
+Housekeeping runs at startup and hourly: pushes older than `RETENTION_DAYS` are deleted with their files, and uploads that were never attached to a push are removed after 24 hours. A file is only deleted once no push references it. Files are served with a sandboxing Content-Security-Policy, so an untrusted SVG or HTML upload can't run scripts on the PushBox origin.
+
+### Development
+    cd server
+    npm ci
+    npm test
+
+The tests start `server.js` against a temporary data folder and exercise the API, uploads, WebSocket events, migration and housekeeping. GitHub Actions runs them on every push and pull request, and the Docker image is only built when they pass.
+
 ## 2. Browser extension (Chrome / Edge / Brave)
 Download `pushbox-extension-vX.Y.Z.zip` from the repo's **Releases** page and unzip it. Then go to `chrome://extensions`, enable Developer mode, choose Load unpacked, and select the unzipped folder (the one containing `manifest.json`). Open its Options page: server URL, token, device name -> Save & test.
 

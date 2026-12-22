@@ -55,6 +55,9 @@ textarea{flex:1;resize:none;max-height:140px;border:1px solid var(--border);back
 #filters input[type=search],#filters input[type=date]{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:6px 10px}
 #filters input[type=search]{flex:1 1 180px;min-width:0}
 #fcount{width:100%;font-size:12px;color:var(--muted)}
+#nbar{display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+#nbar[hidden]{display:none}
+#nbar span{flex:1}
 .empty{margin:auto;color:var(--muted)}
 </style>
 </head>
@@ -76,6 +79,7 @@ textarea{flex:1;resize:none;max-height:140px;border:1px solid var(--border);back
   <button class="btn" id="fclear" type="button">Clear</button>
   <div id="fcount"></div>
 </div>
+<div id="nbar" hidden><span>Get notified even when PushBox is closed?</span><button class="btn primary" id="nyes">Turn on</button><button class="btn" id="nno">Not now</button></div>
 <div id="list"></div>
 <div id="ups"></div>
 <form id="send">
@@ -103,6 +107,52 @@ const linkify = s => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" targe
 const fileUrl = (f, dl) => `/files/${f.id}?token=${encodeURIComponent(TOKEN)}${dl ? '&dl=1' : ''}`;
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+
+// ---- background notifications (Web Push) ----
+// On by default on phones. Opt-in on computers, where the extension already notifies.
+const canNotify = 'Notification' in window; // missing in iPhone browsers until added to the Home Screen
+const canPush = canNotify && 'serviceWorker' in navigator && 'PushManager' in window;
+const isPhone = /Android|iPhone|iPad/.test(navigator.userAgent);
+const wantPush = () => (ls.push || (isPhone ? 'on' : 'off')) === 'on';
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+// Runs on every start, so a renamed device or a replaced subscription is re-registered.
+async function syncPush() {
+  if (!canPush) return false;
+  $('#nbar').hidden = !(wantPush() && Notification.permission === 'default');
+  if (!wantPush() || Notification.permission !== 'granted') return false;
+  try {
+    const { key } = await (await api('/api/webpush/key')).json();
+    const pm = (await navigator.serviceWorker.ready).pushManager;
+    let sub = await pm.getSubscription();
+    if (sub && b64u(sub.options.applicationServerKey) !== key) { await sub.unsubscribe(); sub = null; } // server has new keys
+    if (!sub) sub = await pm.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
+    const r = await api('/api/webpush', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device: ME, subscription: sub }) });
+    if (!r.ok) throw new Error('server said ' + r.status);
+    return true;
+  } catch (e) { toast('Background notifications could not be set up: ' + e.message); return false; }
+}
+async function askNotify() { // must be called from a tap or click
+  if (canNotify && Notification.permission === 'default') await Notification.requestPermission();
+  return syncPush();
+}
+async function dropPush() {
+  if (!canPush) return;
+  try {
+    const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); if (!sub) return;
+    await api('/api/webpush', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ endpoint: sub.endpoint }) }).catch(() => {});
+    await sub.unsubscribe();
+  } catch {}
+}
+async function togglePush() {
+  if (!canPush) return toast('This browser can\'t do background notifications. They need HTTPS, and on iPhone the app must be on the Home Screen.');
+  if (wantPush() && Notification.permission === 'granted') { ls.push = 'off'; await dropPush(); return toast('Background notifications are off on this device.', 1); }
+  ls.push = 'on';
+  if (await askNotify()) toast('Background notifications are on for this device.', 1);
+  else if (Notification.permission === 'denied') toast('Notifications are blocked. Allow them for this site in your browser settings.');
+}
+$('#nyes').onclick = togglePush;
+$('#nno').onclick = () => { ls.push = 'off'; $('#nbar').hidden = true; };
 
 // ---- search / filter ----
 let results = [], F = { q: '', type: '', ext: '', src: '', sort: 'desc', from: '', to: '' }, ftimer;
@@ -140,7 +190,7 @@ $('#loginForm').onsubmit = async e => {
   if (!r || !r.ok) return showLogin('Wrong token or server unreachable');
   maxMB = (await r.json().catch(() => ({}))).maxFileMB || maxMB; ls.token = TOKEN; ls.device = ME;
   $('#login').style.display = 'none';
-  Notification.requestPermission && Notification.permission === 'default' && Notification.requestPermission();
+  askNotify();
   start();
 };
 
@@ -188,8 +238,8 @@ async function send(p) {
   const r = await api('/api/pushes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(p) });
   if (r.status === 401) showLogin('Token rejected');
 }
-function toast(msg) {
-  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t);
+function toast(msg, good) {
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; if (good) t.style.background = '#16a34a'; document.body.appendChild(t);
   setTimeout(() => t.remove(), 6000);
 }
 const fmt = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
@@ -242,8 +292,9 @@ addEventListener('dragleave', () => { if (--dc <= 0) { dc = 0; $('#drop').style.
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', async e => { e.preventDefault(); dc = 0; $('#drop').style.display = 'none'; for (const f of e.dataTransfer.files) await upload(f); });
 $('#menu').onclick = async () => {
-  const c = prompt('Type: "logout" to sign out, "clear" to delete ALL pushes, "rename" to change this device name, "forget NAME" to remove a device');
-  if (c === 'logout') { ls.clear(); location.reload(); }
+  const c = prompt('Type: "notify" to turn background notifications on or off, "logout" to sign out, "clear" to delete ALL pushes, "rename" to change this device name, "forget NAME" to remove a device');
+  if (c === 'notify') await togglePush();
+  else if (c === 'logout') { await dropPush(); ls.clear(); location.reload(); }
   else if (c === 'clear' && confirm('Delete every push?')) await api('/api/pushes', { method: 'DELETE' });
   else if (c === 'rename') { const n = prompt('New name', ME); if (n) { ls.device = n.trim(); location.reload(); } }
   else if (c && c.startsWith('forget ')) { const d = devices.find(x => x.name === c.slice(7).trim()); if (d) await api('/api/devices/' + d.id, { method: 'DELETE' }); }
@@ -251,7 +302,7 @@ $('#menu').onclick = async () => {
 
 function notify(p) {
   if (p.source === ME || !visible(p) || document.hasFocus() && !document.hidden) return;
-  if (Notification.permission !== 'granted') return;
+  if (!canNotify || Notification.permission !== 'granted') return;
   const title = p.title || (p.file ? p.file.name : p.url || p.body.slice(0, 60)) || 'PushBox';
   const opts = { body: p.body || p.url || '', data: { url: p.url || (p.file ? fileUrl(p.file) : '') }, icon: '/icon-192.png', tag: 'pb' + p.id };
   navigator.serviceWorker.ready.then(r => r.showNotification((p.source ? p.source + ': ' : '') + title, opts)).catch(() => new Notification(title, opts));
@@ -279,7 +330,7 @@ async function start() {
   await api('/api/devices', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: ME, type: /Android|iPhone/.test(navigator.userAgent) ? 'phone' : 'browser' }) });
   devices = await (await api('/api/devices')).json(); fillTargets();
   pushes = await (await api('/api/pushes?limit=300')).json(); lastId = pushes.length ? pushes[pushes.length - 1].id : 0;
-  render(); connect();
+  render(); connect(); syncPush();
   // Android share target / ?text= links
   const q = new URLSearchParams(location.search);
   if (q.has('text') || q.has('url') || q.has('title')) {

@@ -6,6 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { WebSocketServer } = require('ws');
+const webpush = require('web-push');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const TOKEN = process.env.AUTH_TOKEN || '';
@@ -45,6 +46,14 @@ CREATE TABLE IF NOT EXISTS devices (
   type TEXT NOT NULL DEFAULT 'other',
   created INTEGER NOT NULL,
   lastSeen INTEGER
+);
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint TEXT PRIMARY KEY,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  device TEXT NOT NULL,
+  token_hash TEXT NOT NULL,
+  created INTEGER NOT NULL
 );
 `);
 
@@ -108,6 +117,48 @@ function sweepOrphans() {
 function housekeeping() { try { purge(); sweepOrphans(); } catch (e) { console.error('housekeeping failed:', e.message); } }
 setInterval(housekeeping, 3600e3).unref(); housekeeping();
 
+// ---------- Web Push: notifications while the web app is closed ----------
+// The VAPID key pair identifies this server to the browsers' push services. Subscriptions
+// are tied to it, so it is generated once and kept with the data.
+const VAPID_FILE = path.join(DATA, 'vapid.json');
+function loadVapid() {
+  try {
+    const k = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf8'));
+    if (k.publicKey && k.privateKey) return k;
+  } catch (e) { if (e.code !== 'ENOENT') console.error('vapid.json unreadable, creating new keys:', e.message); }
+  const k = webpush.generateVAPIDKeys();
+  fs.writeFileSync(VAPID_FILE, JSON.stringify(k), { mode: 0o600 });
+  db.exec('DELETE FROM push_subs'); // made for the old key, can never work again
+  return k;
+}
+const vapid = { subject: process.env.VAPID_SUBJECT || 'mailto:pushbox@example.com', ...loadVapid() };
+// Changing AUTH_TOKEN must also cut off a lost phone, so drop subscriptions made with another token.
+const TOKEN_HASH = crypto.createHash('sha256').update(TOKEN).digest('hex');
+db.prepare('DELETE FROM push_subs WHERE token_hash != ?').run(TOKEN_HASH);
+
+// Push services accept about 4 KB, so long text is cut; the app shows the full push.
+function pushPayload(p) {
+  const title = p.title || (p.file ? p.file.name : p.url || p.body.slice(0, 60)) || 'PushBox';
+  const make = (t, b, url) => JSON.stringify({ id: p.id, title: (p.source ? p.source + ': ' : '') + title.slice(0, t), body: (p.body || p.url).slice(0, b), url });
+  const full = make(300, 500, p.url);
+  return Buffer.byteLength(full) <= 3000 ? full : make(100, 200, '');
+}
+async function sendWebPush(p) {
+  const subs = db.prepare('SELECT endpoint,p256dh,auth FROM push_subs WHERE device != ? AND (? IS NULL OR device = ?)').all(p.source, p.target, p.target);
+  if (!subs.length) return;
+  const payload = pushPayload(p);
+  await Promise.all(subs.map(async s => {
+    try {
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload,
+        { vapidDetails: vapid, TTL: 3 * 86400, urgency: 'high', timeout: 10000 });
+    } catch (e) {
+      // 404/410: the browser dropped this subscription
+      if (e.statusCode === 404 || e.statusCode === 410) db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(s.endpoint);
+      else console.error(`web push via ${new URL(s.endpoint).host} failed:`, e.statusCode || e.message);
+    }
+  }));
+}
+
 // ---------- app ----------
 const app = express();
 app.disable('x-powered-by');
@@ -160,8 +211,28 @@ app.post('/api/devices', auth, express.json(), (req, res) => {
   res.json(row);
 });
 app.delete('/api/devices/:id', auth, (req, res) => {
+  db.prepare('DELETE FROM push_subs WHERE device = (SELECT name FROM devices WHERE id = ?)').run(req.params.id);
   db.prepare('DELETE FROM devices WHERE id = ?').run(req.params.id);
   broadcast({ event: 'devices', devices: allDevices() });
+  res.json({ ok: true });
+});
+
+// web push subscriptions
+app.get('/api/webpush/key', auth, (req, res) => res.json({ key: vapid.publicKey }));
+app.post('/api/webpush', auth, express.json(), (req, res) => {
+  const { device, subscription: s } = req.body || {};
+  const name = String(device || '').trim().slice(0, 40);
+  const bytes = v => typeof v === 'string' && /^[\w-]+$/.test(v) ? Buffer.from(v, 'base64url').length : 0;
+  let https = false;
+  try { https = s.endpoint.length <= 2000 && new URL(s.endpoint).protocol === 'https:'; } catch {}
+  if (!name || !https || !s.keys || bytes(s.keys.p256dh) !== 65 || bytes(s.keys.auth) < 16) return res.status(400).json({ error: 'invalid subscription' });
+  db.prepare(`INSERT INTO push_subs (endpoint,p256dh,auth,device,token_hash,created) VALUES (?,?,?,?,?,?)
+    ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, device = excluded.device`)
+    .run(s.endpoint, s.keys.p256dh, s.keys.auth, name, TOKEN_HASH, Date.now());
+  res.json({ ok: true });
+});
+app.delete('/api/webpush', auth, express.json(), (req, res) => {
+  db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(String((req.body || {}).endpoint || ''));
   res.json({ ok: true });
 });
 
@@ -220,6 +291,7 @@ app.post('/api/pushes', auth, express.json({ limit: '1mb' }), (req, res) => {
   if (!push.body && !push.url && !push.file) return res.status(400).json({ error: 'empty push' });
   const saved = getPush(addPush(push));
   broadcast({ event: 'push', push: saved });
+  sendWebPush(saved).catch(e => console.error('web push failed:', e.message));
   res.json(saved);
 });
 app.delete('/api/pushes/:id', auth, (req, res) => {

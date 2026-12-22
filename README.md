@@ -38,4 +38,11 @@ Tags must look like `v1.2.3` (numbers only) because Chrome requires numeric vers
 ## 4. Android
 Open your server URL in Chrome -> menu -> Install app / Add to Home screen. It then shows in Android's Share sheet, so you can share links and text straight to PushBox.
 
-Serve over HTTPS (Nginx Proxy Manager, Caddy, Cloudflare Tunnel) for installability and the share target. Phone notifications only fire while the app is open or recently active; true background push would need Web Push or ntfy/UnifiedPush.
+Serve over HTTPS (Nginx Proxy Manager, Caddy, Cloudflare Tunnel) for installability and the share target. ### Notifications when the app is closed (Web Push)
+Tap **Turn on** when PushBox offers it (phones), or choose ⋮ and type `notify` to switch it on or off for any device. It needs HTTPS, and the server needs outbound internet access to reach the browser's push service (Google for Chrome, Mozilla, Apple). On iPhone, add PushBox to the Home Screen first.
+
+- The text is encrypted for your device, so the push service can't read it. Long text is shortened, and file pushes show only the name.
+- The server creates its signing keys in `./data/vapid.json` on first start. Keep that file with your backups; if it is lost, devices re-subscribe the next time PushBox is opened on them.
+- Forgetting a device (`forget NAME`) stops its notifications until PushBox is opened on it again. Changing `AUTH_TOKEN` cuts off every device until it signs in with the new token.
+- If notifications arrive late, exclude Chrome from battery optimisation in Android's settings.
+- Optional: set `VAPID_SUBJECT` to `mailto:you@your-domain` so a push service can contact you about problems.

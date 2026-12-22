@@ -19,6 +19,10 @@ function fillTargets(want = $('#target').value) {
   sel.innerHTML = '<option value="">All devices</option>' + devices.filter(d => d.name !== cfg.device).map(d => `<option>${esc(d.name)}</option>`).join('');
   sel.value = [...sel.options].some(o => o.value === want) ? want : '';
 }
+// Pushes that arrive while the popup is showing are already seen.
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === 'local' && ch.unread && ch.unread.newValue && document.visibilityState === 'visible') chrome.storage.local.set({ unread: 0 });
+});
 const visible = p => !p.target || p.target === cfg.device || p.source === cfg.device;
 let results = [], ftimer;
 const filtering = () => $('#fq').value.trim() || $('#ftype').value || $('#fext').value;
@@ -50,8 +54,13 @@ async function render() {
     h += `<div class="m"><span>${esc(p.source || '?')}${p.target ? ' → ' + esc(p.target) : ''}</span><span>${new Date(p.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button class="x" data-id="${p.id}">✕</button></div>`;
     el.innerHTML = h; list.appendChild(el);
   }
-  list.scrollTop = list.scrollHeight;
+  toBottom();
 }
+// Images load after render and make the list taller, so go back to the newest push
+// each time one loads, unless the user has scrolled up in the meantime.
+let pinned = 0;
+function toBottom() { const l = $('#list'); l.scrollTop = l.scrollHeight; pinned = l.scrollTop; }
+$('#list').addEventListener('load', () => { if ($('#list').scrollTop >= pinned - 1) toBottom(); }, true);
 $('#list').onclick = async e => {
   const a = e.target.closest('a[data-u]'); if (a) return chrome.tabs.create({ url: a.dataset.u });
   const x = e.target.closest('.x'); if (!x) return;

@@ -142,7 +142,7 @@ try {
   const last = (await (await api('/api/pushes?limit=3')).json());
   ok(last[0].type === 'link' && last[0].url === 'https://clip.test/x' && last[0].target === 'Phone' && last[0].source === 'Desk', 'clipboard URL -> link to default device', JSON.stringify(last[0]));
   ok(last[1].type === 'note' && last[1].body === 'some copied text' && last[1].target === 'Phone', 'clipboard text -> note', JSON.stringify(last[1]));
-  ok(last[2].type === 'link' && last[2].url === 'https://tab.test/' && last[2].target === 'Phone', 'Alt+Shift+P -> default device', JSON.stringify(last[2]));
+  ok(last[2].type === 'link' && last[2].url === 'https://tab.test/' && last[2].target === 'Phone', 'Alt+Shift+U -> default device', JSON.stringify(last[2]));
   ok(badges.includes('!'), 'empty clipboard flashes "!"');
 
     for (let i = 0; i < 60; i++) await vm.runInContext(`rememberNote(${1000 + i}, { open: '', copy: '' })`, ctx);

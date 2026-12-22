@@ -1,6 +1,6 @@
 services:
   pushbox:
-    image: ghcr.io/matthewtrains/pushbox:latest   # built by GitHub Actions; or use "build: ./server"
+    image: ghcr.io/matthewtrains/pushbox:v1.3.0   # to update, change the tag; or use "build: ./server"
     container_name: pushbox
     restart: unless-stopped
     ports:

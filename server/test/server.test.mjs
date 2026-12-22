@@ -94,6 +94,8 @@ describe('migrated server', () => {
     assert.equal((await fetch(s.base + '/api/ping?token=wrongtoken12')).status, 401);
     assert.equal((await fetch(`${s.base}/files/${IMG_ID}`)).status, 401);
     assert.equal((await fetch(s.base + '/healthz')).status, 200);
+    assert.match(await (await fetch(s.base + '/healthz')).text(), /^ok v\d+\.\d+\.\d+$/);
+    assert.match((await s.call('/api/ping')).b.version, /^v\d/);
     const res = await new Promise(r => { const w = new WebSocket(`ws://127.0.0.1:${s.port}/ws?token=nope`); w.on('error', () => r('rejected')); w.on('open', () => r('opened')); });
     assert.equal(res, 'rejected');
   });

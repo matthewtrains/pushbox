@@ -8,6 +8,8 @@ const { DatabaseSync } = require('node:sqlite');
 const { WebSocketServer } = require('ws');
 const webpush = require('web-push');
 
+// Set by the Docker build to the release tag or commit, e.g. v1.3.0 or sha-1f081c4
+const VERSION = process.env.APP_VERSION || 'v' + require('./package.json').version;
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const TOKEN = process.env.AUTH_TOKEN || '';
 const DATA = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -193,8 +195,8 @@ function broadcast(msg) {
   for (const c of clients) if (c.readyState === 1) c.send(s);
 }
 
-app.get('/healthz', (req, res) => { db.prepare('SELECT 1').get(); res.send('ok'); });
-app.get('/api/ping', auth, (req, res) => res.json({ ok: true, maxFileMB: MAX_FILE_MB }));
+app.get('/healthz', (req, res) => { db.prepare('SELECT 1').get(); res.type('text').send('ok ' + VERSION); });
+app.get('/api/ping', auth, (req, res) => res.json({ ok: true, maxFileMB: MAX_FILE_MB, version: VERSION }));
 
 // devices
 app.get('/api/devices', auth, (req, res) => res.json(allDevices()));
@@ -378,4 +380,4 @@ setInterval(() => {
 function shutdown() { try { db.close(); } catch {} process.exit(0); }
 process.on('SIGTERM', shutdown); process.on('SIGINT', shutdown);
 
-server.listen(PORT, () => console.log(`PushBox listening on :${PORT}`));
+server.listen(PORT, () => console.log(`PushBox ${VERSION} listening on :${PORT}`));

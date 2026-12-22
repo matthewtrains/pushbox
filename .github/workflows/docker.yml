@@ -30,10 +30,14 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
             type=sha
+      - id: ver
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then echo "v=$GITHUB_REF_NAME"; else echo "v=sha-${GITHUB_SHA::7}"; fi >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: ./server
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: APP_VERSION=${{ steps.ver.outputs.v }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

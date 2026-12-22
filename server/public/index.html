@@ -243,7 +243,7 @@ function toast(msg, good) {
   setTimeout(() => t.remove(), 6000);
 }
 const fmt = b => b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
-let maxMB = 100;
+let maxMB = 100, version = '';
 async function upload(file) {
   const name = file.name || 'pasted-' + Date.now() + '.png';
   if (file.size > maxMB * 1048576) return toast(`"${name}" is ${fmt(file.size)}. The server limit is ${maxMB} MB.`);
@@ -292,7 +292,7 @@ addEventListener('dragleave', () => { if (--dc <= 0) { dc = 0; $('#drop').style.
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', async e => { e.preventDefault(); dc = 0; $('#drop').style.display = 'none'; for (const f of e.dataTransfer.files) await upload(f); });
 $('#menu').onclick = async () => {
-  const c = prompt('Type: "notify" to turn background notifications on or off, "logout" to sign out, "clear" to delete ALL pushes, "rename" to change this device name, "forget NAME" to remove a device');
+  const c = prompt('PushBox ' + version + '\n\nType: "notify" to turn background notifications on or off, "logout" to sign out, "clear" to delete ALL pushes, "rename" to change this device name, "forget NAME" to remove a device');
   if (c === 'notify') await togglePush();
   else if (c === 'logout') { await dropPush(); ls.clear(); location.reload(); }
   else if (c === 'clear' && confirm('Delete every push?')) await api('/api/pushes', { method: 'DELETE' });
@@ -326,7 +326,7 @@ async function sync() { // catch up after reconnect
   if (n.length) { for (const p of n) if (!pushes.find(x => x.id === p.id)) pushes.push(p); lastId = pushes[pushes.length - 1].id; render(); }
 }
 async function start() {
-  api('/api/ping').then(r => r.json()).then(j => { if (j.maxFileMB) maxMB = j.maxFileMB; }).catch(() => {});
+  api('/api/ping').then(r => r.json()).then(j => { if (j.maxFileMB) maxMB = j.maxFileMB; version = j.version || ''; }).catch(() => {});
   await api('/api/devices', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: ME, type: /Android|iPhone/.test(navigator.userAgent) ? 'phone' : 'browser' }) });
   devices = await (await api('/api/devices')).json(); fillTargets();
   pushes = await (await api('/api/pushes?limit=300')).json(); lastId = pushes.length ? pushes[pushes.length - 1].id : 0;

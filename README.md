@@ -5,6 +5,8 @@
 2. `docker compose up -d --build` (or pull the prebuilt image from GHCR).
 3. Open `http://<server-ip>:8080`, enter the token and a name for the device, and you're in.
 
+To update, change the image tag (e.g. `v1.3.0`) and redeploy. An exact tag is more reliable than `latest`, which TrueNAS and similar tools may not notice has changed. Every build also has a commit tag such as `sha-8f822cf`; to try a branch before merging, run the "Build Docker image" workflow on it and use its `sha-` tag. The running version is shown in the ⋮ menu, in the container log and at `/healthz`.
+
 Data lives in `./data`: `pushbox.db` (SQLite) plus `files/` for uploads. Existing `db.json` data is imported automatically on first start and renamed to `db.json.migrated`. Optional env vars: `MAX_FILE_MB`, `RETENTION_DAYS`, `PORT`. `/healthz` is used by the Docker healthcheck.
 
 Housekeeping runs at startup and hourly: pushes older than `RETENTION_DAYS` are deleted with their files, and uploads that were never attached to a push are removed after 24 hours. A file is only deleted once no push references it. Files are served with a sandboxing Content-Security-Policy, so an untrusted SVG or HTML upload can't run scripts on the PushBox origin.

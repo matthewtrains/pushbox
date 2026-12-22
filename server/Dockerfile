@@ -3,6 +3,8 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY . .
+ARG APP_VERSION=
+ENV APP_VERSION=$APP_VERSION
 ENV DATA_DIR=/data PORT=8080
 VOLUME /data
 EXPOSE 8080

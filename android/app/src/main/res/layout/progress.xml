@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="24dp">
+    <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textAppearance="@android:style/TextAppearance.Material.Title" />
+    <TextView android:id="@+id/text" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="12dp" android:textAppearance="@android:style/TextAppearance.Material.Subhead" />
+    <ProgressBar android:id="@+id/bar" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="16dp" android:indeterminate="true" style="@android:style/Widget.Material.ProgressBar.Horizontal" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="16dp" android:gravity="end" android:orientation="horizontal">
+        <Button android:id="@+id/no" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            style="@android:style/Widget.Material.Button.Borderless.Colored" />
+        <Button android:id="@+id/yes" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            style="@android:style/Widget.Material.Button.Borderless.Colored" />
+    </LinearLayout>
+</LinearLayout>

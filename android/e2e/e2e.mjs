@@ -85,7 +85,6 @@ try {
   sh('content insert --uri content://media/external/file --bind _data:s:/sdcard/Download/e2e.txt --bind mime_type:s:text/plain 2>/dev/null || true');
   const row = sh('content query --uri content://media/external/file --projection _id:_display_name').split('\n').find(l => l.includes('e2e.txt'));
   const media = 'content://media/external/file/' + row.match(/_id=(\d+)/)[1];
-  adb('root'); adb('wait-for-device'); // the shell may not hand out this file, root may
   sh(`am start -W --grant-read-uri-permission -a android.intent.action.SEND -t text/plain --eu android.intent.extra.STREAM ${media} -d ${media} -n ${PKG}/.ShareActivity`);
   tap(await find('the device list', is('All devices')));
   const file = await until('the shared file', async () => (await api('/api/pushes')).find(p => p.file)?.file);

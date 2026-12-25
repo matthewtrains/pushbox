@@ -7,6 +7,7 @@ import android.app.DownloadManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.view.Gravity
@@ -23,6 +24,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
@@ -94,6 +97,20 @@ class MainActivity : Activity() {
     override fun onStop() { visible = false; super.onStop() }
     override fun onDestroy() { if (::web.isInitialized) web.destroy(); super.onDestroy() }
 
+    // Back goes to the previous page, if any. Android 13 and later need to know that in advance.
+    private var backCallback: OnBackInvokedCallback? = null
+    private fun updateBack() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val cb = backCallback
+        if (web.canGoBack() && cb == null) {
+            backCallback = OnBackInvokedCallback { web.goBack() }
+                .also { onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, it) }
+        } else if (!web.canGoBack() && cb != null) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+            backCallback = null
+        }
+    }
+    @SuppressLint("GestureBackNavigation") // only called on Android 12 and earlier
     @Deprecated("The replacement needs AndroidX")
     override fun onBackPressed() { if (::web.isInitialized && web.canGoBack()) web.goBack() else moveTaskToBack(true) }
 
@@ -116,6 +133,7 @@ class MainActivity : Activity() {
                 .onFailure { toast("No app can open this link") }
             return true
         }
+        override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) = updateBack()
         override fun onPageStarted(view: WebView, url: String, icon: Bitmap?) { failed = false }
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
             if (request.isForMainFrame) { failed = true; offline.visibility = View.VISIBLE }

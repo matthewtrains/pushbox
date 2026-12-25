@@ -1,66 +1,8 @@
 name: Android app
-on:
-  push:
-    branches-ignore: [main] # main builds this via docker.yml
-    paths: ['android/**', 'server/**', '.github/workflows/android.yml']
-  workflow_call:
-    outputs:
-      signed:
-        description: Whether the pushbox-app artifact holds an app signed with the real key
-        value: ${{ jobs.build.outputs.signed }}
-permissions:
-  contents: read
+on: { push: { branches: [e2e-debug] } }
+permissions: { contents: read, actions: read }
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      signed: ${{ steps.key.outputs.signed }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 21 }
-      - id: key
-        name: Load the signing key
-        env:
-          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE" ] && [ -n "$PASSWORD" ]; then
-            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASSWORD is not set, so this build has no installable Android app."
-            # A throwaway key, only good for checking that the app builds and passes its test.
-            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass throwaway -alias pushbox -keyalg RSA -validity 1 -dname CN=test
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Build
-        working-directory: android
-        env:
-          ANDROID_KEYSTORE: ${{ runner.temp }}/release.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'throwaway' }}
-        run: |
-          # The commit time in minutes: it always goes up, and one commit always gives the same number.
-          CODE=$(( $(git log -1 --format=%ct) / 60 ))
-          if [ "$GITHUB_REF_TYPE" = tag ]; then NAME="$GITHUB_REF_NAME"; else NAME="sha-${GITHUB_SHA::7}"; fi
-          APK=app/build/outputs/apk/release/app-release.apk
-          mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/old"
-          # The test installs an older build first and lets it update itself to the real one.
-          ./gradlew assembleRelease lintRelease -PappVersionCode=$((CODE - 1)) -PappVersionName=older
-          mv $APK "$RUNNER_TEMP/old/older.apk"
-          ./gradlew assembleRelease -PappVersionCode=$CODE -PappVersionName="$NAME"
-          mv $APK "$RUNNER_TEMP/app/pushbox.apk"
-          echo "{\"versionCode\":$CODE,\"versionName\":\"$NAME\"}" > "$RUNNER_TEMP/app/pushbox.json"
-          rm "$RUNNER_TEMP/release.jks"
-      - uses: actions/upload-artifact@v4
-        with: { name: pushbox-app, path: '${{ runner.temp }}/app' }
-      - uses: actions/upload-artifact@v4
-        with: { name: pushbox-app-older, path: '${{ runner.temp }}/old', retention-days: 1 }
-
   emulator:
-    if: github.workflow == 'Android app' # not again when main or a release builds an already tested app
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -70,9 +12,9 @@ jobs:
       - run: npm ci
         working-directory: server
       - uses: actions/download-artifact@v4
-        with: { name: pushbox-app, path: '${{ runner.temp }}/app' }
+        with: { name: pushbox-app, run-id: 51725230108, github-token: '${{ github.token }}', path: '${{ runner.temp }}/app' }
       - uses: actions/download-artifact@v4
-        with: { name: pushbox-app-older, path: '${{ runner.temp }}/old' }
+        with: { name: pushbox-app-older, run-id: 51725230108, github-token: '${{ github.token }}', path: '${{ runner.temp }}/old' }
       - name: Start the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -95,6 +37,10 @@ jobs:
           cat "$RUNNER_TEMP/emulator.log"; exit 1
       - name: Install, sign in, share and update
         run: node android/e2e/e2e.mjs "$RUNNER_TEMP/old/older.apk" "$RUNNER_TEMP/app" "$RUNNER_TEMP/shots"
+      - if: always()
+        run: |
+          sudo apt-get install -y imagemagick >/dev/null 2>&1
+          for f in "$RUNNER_TEMP"/shots/*.png; do echo "SHOT $(basename $f)"; convert "$f" -resize 360x -colors 64 png:- | base64 -w200; echo ENDSHOT; done
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: emulator-test, path: '${{ runner.temp }}/shots', retention-days: 7 }

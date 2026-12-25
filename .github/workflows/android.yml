@@ -3,6 +3,7 @@ on: { push: { branches: [e2e-debug] } }
 permissions: { contents: read, actions: read }
 jobs:
   emulator:
+    strategy: { fail-fast: false, matrix: { n: [1,2,3,4,5] } }
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -12,9 +13,9 @@ jobs:
       - run: npm ci
         working-directory: server
       - uses: actions/download-artifact@v4
-        with: { name: pushbox-app, run-id: 51725230108, github-token: '${{ github.token }}', path: '${{ runner.temp }}/app' }
+        with: { name: pushbox-app, run-id: 51727699682, github-token: '${{ github.token }}', path: '${{ runner.temp }}/app' }
       - uses: actions/download-artifact@v4
-        with: { name: pushbox-app-older, run-id: 51725230108, github-token: '${{ github.token }}', path: '${{ runner.temp }}/old' }
+        with: { name: pushbox-app-older, run-id: 51727699682, github-token: '${{ github.token }}', path: '${{ runner.temp }}/old' }
       - name: Start the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
@@ -43,4 +44,4 @@ jobs:
           for f in "$RUNNER_TEMP"/shots/*.png; do echo "SHOT $(basename $f)"; convert "$f" -resize 360x -colors 64 png:- | base64 -w200; echo ENDSHOT; done
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: emulator-test, path: '${{ runner.temp }}/shots', retention-days: 7 }
+        with: { name: 'emulator-test-${{ matrix.n }}', path: '${{ runner.temp }}/shots', retention-days: 7 }

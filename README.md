@@ -29,8 +29,8 @@ Actions:
 - Incoming push notifications have Open and Copy buttons, and image pushes show a preview.
 - Pushes that arrive while the browser is closed or offline are notified when it reconnects (one summary notification if more than 3).
 
-## 3. Releasing the extension
-Push a tag and GitHub Actions builds the zip and attaches it to a new release (the manifest version is set from the tag). The Docker image is built from the same tag.
+## 3. Releasing
+Push a tag and GitHub Actions builds the zip and the Android app and attaches them to a new release (the versions are set from the tag). The Docker image is built from the same tag and includes the app.
 
     git tag v1.1.0
     git push origin v1.1.0
@@ -38,6 +38,19 @@ Push a tag and GitHub Actions builds the zip and attaches it to a new release (t
 Tags must look like `v1.2.3` (numbers only) because Chrome requires numeric versions.
 
 ## 4. Android
+
+### The app
+On the phone, open your server URL in the browser, choose ⋮ and type `app` to download the APK that came with your server (it is also on the **Releases** page). Allow the browser to install apps when Android asks, open PushBox and enter the server address, token and a name for the phone. The app shows the same page as the browser and adds PushBox to the share menu for text, links and files.
+
+**Updates.** The server carries the app version that belongs to it. After you update the server, the app offers its new version the next time you open it; ⋮ -> Check for updates does the same by hand. The first time, Android asks you to allow PushBox to install apps.
+
+The app has no notifications yet. Until it does, keep the browser version below if you want them.
+
+**Signing key.** Android only installs an update that is signed with the same key as the installed app, so the key must never change. The build reads it from two repository secrets (Settings -> Secrets and variables -> Actions): `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Keep a copy somewhere safe: GitHub never shows secrets again, and if the key is lost, every phone has to uninstall the app and install it again. Without the secrets everything else still builds, only without the app.
+
+**Development.** `android/` is a normal Gradle project (`./gradlew assembleDebug`). GitHub Actions builds it on every branch that touches it and runs `android/e2e/e2e.mjs` on an emulator: sign in, share, and update from an older build.
+
+### Without the app
 Open your server URL in Chrome -> menu -> Install app / Add to Home screen. It then shows in Android's Share sheet, so you can share links and text straight to PushBox.
 
 Serve over HTTPS (Nginx Proxy Manager, Caddy, Cloudflare Tunnel) for installability and the share target. ### Notifications when the app is closed (Web Push)

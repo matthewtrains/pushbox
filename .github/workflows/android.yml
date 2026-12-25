@@ -59,6 +59,7 @@ jobs:
         with: { name: pushbox-app-older, path: '${{ runner.temp }}/old', retention-days: 1 }
 
   emulator:
+    if: github.workflow == 'Android app' # not again when main or a release builds an already tested app
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 25

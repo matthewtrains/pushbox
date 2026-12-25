@@ -53,7 +53,7 @@ async function fill(id, text) {
     sh(`input keyevent ${Array(45).fill('KEYCODE_DEL').join(' ')}`);
     sh(`input text '${text}'`);
     const now = nodes().find(n => n.id === id)?.text || '';
-    return now === text || /^\u2022+$/.test(now) && now.length === text.length; // dots in the token field
+    return now === text || /^\u2022+.$/.test(now) && now.length === text.length; // the token field shows dots, and for a moment the last letter
   });
 }
 const version = () => Number(sh(`dumpsys package ${PKG}`).match(/versionCode=(\d+)/)?.[1]);

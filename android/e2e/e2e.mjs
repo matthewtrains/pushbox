@@ -31,8 +31,9 @@ async function startServer(env) {
 const stopServer = () => new Promise(r => { server.once('exit', r); server.kill(); });
 
 function nodes() {
-  try { sh('uiautomator dump /sdcard/ui.xml'); } catch { return []; }
-  return [...sh('cat /sdcard/ui.xml').matchAll(/<node [^>]*>/g)].map(([n]) => {
+  let xml; // the dump fails now and then while the screen is changing
+  try { xml = sh('rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml >/dev/null && cat /sdcard/ui.xml'); } catch { return []; }
+  return [...xml.matchAll(/<node [^>]*>/g)].map(([n]) => {
     const at = k => (n.match(new RegExp(` ${k}="([^"]*)"`)) || [])[1] || '';
     const [x1, y1, x2, y2] = at('bounds').match(/\d+/g).map(Number);
     return { text: at('text'), desc: at('content-desc'), id: at('resource-id').split('/').pop(), pkg: at('package'), x: (x1 + x2) >> 1, y: (y1 + y2) >> 1 };

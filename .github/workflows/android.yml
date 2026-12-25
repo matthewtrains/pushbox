@@ -3,7 +3,7 @@ on: { push: { branches: [e2e-debug] } }
 permissions: { contents: read, actions: read }
 jobs:
   emulator:
-    strategy: { fail-fast: false, matrix: { n: [1,2,3,4,5] } }
+    strategy: { fail-fast: false, matrix: { n: [1,2,3,4,5,6,7,8] } }
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -13,9 +13,9 @@ jobs:
       - run: npm ci
         working-directory: server
       - uses: actions/download-artifact@v4
-        with: { name: pushbox-app, run-id: 51727699682, github-token: '${{ github.token }}', path: '${{ runner.temp }}/app' }
+        with: { name: pushbox-app, run-id: 51788028267, github-token: '${{ github.token }}', path: '${{ runner.temp }}/app' }
       - uses: actions/download-artifact@v4
-        with: { name: pushbox-app-older, run-id: 51727699682, github-token: '${{ github.token }}', path: '${{ runner.temp }}/old' }
+        with: { name: pushbox-app-older, run-id: 51788028267, github-token: '${{ github.token }}', path: '${{ runner.temp }}/old' }
       - name: Start the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules

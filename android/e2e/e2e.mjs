@@ -36,18 +36,25 @@ function nodes() {
   return [...xml.matchAll(/<node [^>]*>/g)].map(([n]) => {
     const at = k => (n.match(new RegExp(` ${k}="([^"]*)"`)) || [])[1] || '';
     const [x1, y1, x2, y2] = at('bounds').match(/\d+/g).map(Number);
-    return { text: at('text'), desc: at('content-desc'), id: at('resource-id').split('/').pop(), pkg: at('package'), x: (x1 + x2) >> 1, y: (y1 + y2) >> 1 };
+    return { text: at('text'), desc: at('content-desc'), id: at('resource-id').split('/').pop(), pkg: at('package'), focused: at('focused') === 'true', x: (x1 + x2) >> 1, y: (y1 + y2) >> 1 };
   });
 }
 const find = (what, test, ms) => until(what, () => nodes().find(test), ms);
 const says = t => n => n.text.toLowerCase().includes(t.toLowerCase());
 const is = t => n => n.text.toLowerCase() === t.toLowerCase();
 const tap = n => sh(`input tap ${n.x} ${n.y}`);
+// The keyboard moves the form when it opens, so a tap can miss: only go on once the right field has it.
 async function fill(id, text) {
-  tap(await find(id, n => n.id === id));
-  sh('input keyevent KEYCODE_MOVE_END');
-  sh(`input keyevent ${Array(45).fill('KEYCODE_DEL').join(' ')}`);
-  sh(`input text '${text}'`);
+  await until(`"${text}" in ${id}`, async () => {
+    const field = nodes().find(n => n.id === id);
+    if (!field) return false;
+    if (!field.focused) { tap(field); await sleep(700); return false; }
+    sh('input keyevent KEYCODE_MOVE_END');
+    sh(`input keyevent ${Array(45).fill('KEYCODE_DEL').join(' ')}`);
+    sh(`input text '${text}'`);
+    const now = nodes().find(n => n.id === id)?.text || '';
+    return now === text || /^\u2022+$/.test(now) && now.length === text.length; // dots in the token field
+  });
 }
 const version = () => Number(sh(`dumpsys package ${PKG}`).match(/versionCode=(\d+)/)?.[1]);
 
@@ -63,12 +70,10 @@ try {
   await fill('server', '10.0.2.2:8080');
   await fill('token', 'wrong');
   await fill('device', 'Emulator');
-  sh('input keyevent KEYCODE_BACK'); // hide the keyboard
   shot('1-setup');
   tap(await find('Connect', n => n.id === 'connect'));
   await find('the wrong-token message', says('rejected the token'));
   await fill('token', TOKEN);
-  sh('input keyevent KEYCODE_BACK');
   tap(await find('Connect', n => n.id === 'connect'));
   await until('the device to register', async () => (await api('/api/devices')).some(d => d.name === 'Emulator' && d.type === 'phone'));
 

@@ -52,6 +52,8 @@ async function fill(id, text) {
 const version = () => Number(sh(`dumpsys package ${PKG}`).match(/versionCode=(\d+)/)?.[1]);
 
 try {
+  // Right after booting, Android is so busy that any app may be reported as not responding.
+  await until('the emulator to settle', () => Number(sh('cat /proc/loadavg').split(' ')[0]) < 3, 240000).catch(e => console.log(e.message));
   await startServer({ APP_DIR: path.join(data, 'none') });
   adb('install', older);
   assert.equal(version(), newest.versionCode - 1);

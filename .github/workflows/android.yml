@@ -80,10 +80,19 @@ jobs:
           SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
           IMAGE='system-images;android-35;google_apis;x86_64'
           yes | "$SDK/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd" # avdmanager and the emulator have different defaults here
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$SDK/avdmanager" create avd -n test -k "$IMAGE" -d pixel_6
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          timeout 300 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          df -h / "$ANDROID_AVD_HOME"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd test -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 4096 -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          EMULATOR=$!
+          for i in $(seq 150); do
+            if [ "$(timeout 5 "$ANDROID_HOME/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null)" = 1 ]; then exit 0; fi
+            kill -0 $EMULATOR || break
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/emulator.log"; exit 1
       - name: Install, sign in, share and update
         run: node android/e2e/e2e.mjs "$RUNNER_TEMP/old/older.apk" "$RUNNER_TEMP/app" "$RUNNER_TEMP/shots"
       - if: always()

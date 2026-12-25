@@ -140,6 +140,11 @@ try {
 } catch (e) {
   try { shot('failure'); fs.writeFileSync(path.join(shots, 'logcat.txt'), adb('logcat', '-d')); console.error(nodes().map(n => `${n.pkg} ${n.id} "${n.text}" ${n.desc}`).join('\n')); } catch {}
   try { console.error(adb('logcat', '-d', '-s', 'AndroidRuntime:E').slice(-4000)); } catch {}
+  try { // if Android says the app isn't responding: why, and what its main thread was doing
+    console.error(sh("logcat -d -s ActivityManager:E | tail -60"));
+    adb('root'); adb('wait-for-device');
+    console.error(sh(`for f in /data/anr/*; do grep -A45 '^"main"' $f | head -50; done`));
+  } catch {}
   console.error(e);
   process.exitCode = 1;
 } finally { server?.kill(); }

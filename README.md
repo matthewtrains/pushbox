@@ -19,7 +19,9 @@ Housekeeping runs at startup and hourly: pushes older than `RETENTION_DAYS` are 
 The tests start `server.js` against a temporary data folder and exercise the API, uploads, WebSocket events, migration and housekeeping. GitHub Actions runs them on every push and pull request, and the Docker image is only built when they pass.
 
 ## 2. Browser extension (Chrome / Edge / Brave)
-Download `pushbox-extension-vX.Y.Z.zip` from the repo's **Releases** page and unzip it. Then go to `chrome://extensions`, enable Developer mode, choose Load unpacked, and select the unzipped folder (the one containing `manifest.json`). Open its Options page: server URL, token, device name, optional default device -> Save & test.
+Install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/fknjmnbnmgckfjmamlpajohpgmpomlmn); it updates itself. Then open its Options page: server URL, token, device name, optional default device -> Save & test.
+
+To install without the store, download `pushbox-extension-vX.Y.Z.zip` from the repo's **Releases** page and unzip it. Then go to `chrome://extensions`, enable Developer mode, choose Load unpacked, and select the unzipped folder (the one containing `manifest.json`). Don't run both copies at once, or every notification appears twice.
 
 Actions:
 - Toolbar icon: chat popup. The icon shows a count of unread pushes (cleared when you open the popup), or `!` while disconnected. Deleting a push takes two clicks.
@@ -35,12 +37,16 @@ Push a tag and GitHub Actions builds the zip and attaches it to a new release (t
     git tag v1.1.0
     git push origin v1.1.0
 
+The store is not updated by the tag: upload the release zip in the [developer dashboard](https://chrome.google.com/webstore/devconsole). Each upload needs a higher version than the last.
+
 Tags must look like `v1.2.3` (numbers only) because Chrome requires numeric versions.
 
 ## 4. Android
 Open your server URL in Chrome -> menu -> Install app / Add to Home screen. It then shows in Android's Share sheet, so you can share links and text straight to PushBox.
 
-Serve over HTTPS (Nginx Proxy Manager, Caddy, Cloudflare Tunnel) for installability and the share target. ### Notifications when the app is closed (Web Push)
+Serve over HTTPS (Nginx Proxy Manager, Caddy, Cloudflare Tunnel) for installability and the share target.
+
+### Notifications when the app is closed (Web Push)
 Tap **Turn on** when PushBox offers it (phones), or choose ⋮ and type `notify` to switch it on or off for any device. It needs HTTPS, and the server needs outbound internet access to reach the browser's push service (Google for Chrome, Mozilla, Apple). On iPhone, add PushBox to the Home Screen first.
 
 - The text is encrypted for your device, so the push service can't read it. Long text is shortened, and file pushes show only the name.

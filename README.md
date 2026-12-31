@@ -28,6 +28,8 @@ Actions:
 - Right-click a page: push page, push screenshot of tab, push all tabs in window.
 - Right-click a link, image or selected text: push link, push image (link or as an uploaded file), push selected text. Each can target all devices or one device; the default device is marked.
 - Alt+Shift+U pushes the current tab and Alt+Shift+V pushes clipboard text (a URL becomes a link), both to the default device. Change keys at `chrome://extensions/shortcuts`.
+- Drag and drop: ⧉ in the popup opens PushBox in its own window, which stays open. Drop files or images on it to push them to the device chosen at the top; a dropped link is pushed as a link, and dropped text goes into the message box.
+- 🔔 in the popup mutes this browser's notifications for an hour or until you turn them back on. Muted pushes still arrive and count as unread, on a grey badge.
 - Incoming push notifications have Open and Copy buttons, and image pushes show a preview.
 - Pushes that arrive while the browser is closed or offline are notified when it reconnects (one summary notification if more than 3).
 

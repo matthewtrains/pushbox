@@ -1,5 +1,8 @@
 const $ = s => document.querySelector(s);
 let cfg, pushes = [], devices = [], ws;
+// The toolbar popup closes on any click outside it. ⧉ opens this same page in a window that stays.
+const WINDOW = location.search === '?window';
+document.body.classList.toggle('window', WINDOW);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 async function init() {
@@ -22,7 +25,33 @@ function fillTargets(want = $('#target').value) {
 // Pushes that arrive while the popup is showing are already seen.
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area === 'local' && ch.unread && ch.unread.newValue && document.visibilityState === 'visible') chrome.storage.local.set({ unread: 0 });
+  if (area === 'local' && WINDOW && (ch.server || ch.token || ch.device)) location.reload();
 });
+document.addEventListener('visibilitychange', () => { if (cfg && !document.hidden) chrome.storage.local.set({ unread: 0 }); });
+
+// ---------- mute ----------
+let choosing = false;
+async function showMute() {
+  const { muteUntil = 0 } = await chrome.storage.local.get('muteUntil');
+  const muted = PB.isMuted(muteUntil), bar = $('#mutebar');
+  $('#mute').textContent = muted ? '🔕' : '🔔';
+  $('#mute').title = muted ? 'Turn notifications back on' : 'Mute notifications';
+  bar.hidden = !muted && !choosing;
+  if (muted) bar.textContent = muteUntil === -1 ? 'Notifications are muted.' : `Notifications are muted until ${new Date(muteUntil).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`;
+  else if (choosing) {
+    bar.textContent = 'Mute notifications:';
+    for (const [text, until] of [['For 1 hour', () => Date.now() + 3600e3], ['Until I turn them on', () => -1]]) {
+      const b = document.createElement('button'); b.textContent = text; b.onclick = () => setMute(until()); bar.append(b);
+    }
+  }
+}
+async function setMute(until) { choosing = false; await chrome.storage.local.set({ muteUntil: until }); await showMute(); }
+$('#mute').onclick = async () => {
+  const { muteUntil = 0 } = await chrome.storage.local.get('muteUntil');
+  if (PB.isMuted(muteUntil)) return setMute(0);
+  choosing = !choosing; showMute();
+};
+showMute(); setInterval(showMute, 15000); // notices when a timed mute ends
 const visible = p => !p.target || p.target === cfg.device || p.source === cfg.device;
 let results = [], ftimer;
 const filtering = () => $('#fq').value.trim() || $('#ftype').value || $('#fext').value;
@@ -36,10 +65,12 @@ async function loadFacets() {
   try { const f = await (await PB.api('/api/facets')).json(); $('#fext').innerHTML = '<option value="">.ext</option>' + f.exts.map(e => `<option value="${esc(e.ext)}">.${esc(e.ext)} (${e.n})</option>`).join(''); } catch {}
 }
 ['#fq', '#ftype', '#fext'].forEach(i => $(i).addEventListener('input', () => { clearTimeout(ftimer); ftimer = setTimeout(runSearch, 250); }));
+let renders = 0;
 async function render() {
-  const list = $('#list'); list.innerHTML = '';
+  // Built aside and swapped in at once: pushes can arrive faster than one render finishes.
+  const mine = ++renders, list = document.createDocumentFragment();
   const vis = filtering() ? results : pushes.filter(visible);
-  if (!vis.length) list.innerHTML = '<div id="msgbox">No pushes yet</div>';
+  if (!vis.length) { const e = document.createElement('div'); e.id = 'msgbox'; e.textContent = 'No pushes yet'; list.append(e); }
   for (const p of vis) {
     const el = document.createElement('div'); el.className = 'msg' + (p.source === cfg.device ? ' mine' : '');
     let h = '';
@@ -54,6 +85,8 @@ async function render() {
     h += `<div class="m"><span>${esc(p.source || '?')}${p.target ? ' → ' + esc(p.target) : ''}</span><span>${new Date(p.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><button class="x" data-id="${p.id}">✕</button></div>`;
     el.innerHTML = h; list.appendChild(el);
   }
+  if (mine !== renders) return;
+  $('#list').replaceChildren(list);
   toBottom();
 }
 // Images load after render and make the list taller, so go back to the newest push
@@ -71,10 +104,14 @@ $('#list').onclick = async e => {
   }
   await PB.api('/api/pushes/' + x.dataset.id, { method: 'DELETE' });
 };
-function live() {
+function live(again) {
   ws = new WebSocket(cfg.server.replace(/^http/, 'ws') + '/ws?token=' + encodeURIComponent(cfg.token));
-  ws.onopen = () => $('#dot').classList.add('on');
-  ws.onclose = () => $('#dot').classList.remove('on');
+  ws.onopen = async () => {
+    $('#dot').classList.add('on');
+    if (!again) return;
+    try { pushes = await (await PB.api('/api/pushes?limit=100')).json(); filtering() ? runSearch() : render(); } catch {} // missed meanwhile
+  };
+  ws.onclose = () => { $('#dot').classList.remove('on'); if (WINDOW) setTimeout(live, 5000, true); };
   ws.onmessage = ev => {
     const m = JSON.parse(ev.data);
     if (m.event === 'push' && !pushes.find(p => p.id === m.push.id)) { pushes.push(m.push); filtering() ? runSearch() : render(); }
@@ -120,7 +157,47 @@ $('#text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventD
 $('#text').onpaste = async e => { for (const it of e.clipboardData.items) if (it.kind === 'file') { e.preventDefault(); await upload(it.getAsFile()); } };
 $('#attach').onclick = () => $('#file').click();
 $('#file').onchange = async e => { for (const f of e.target.files) await upload(f); e.target.value = ''; };
-$('#page').onclick = async () => { const [t] = await chrome.tabs.query({ active: true, currentWindow: true }); await PB.push({ type: 'link', title: t.title, url: t.url, target: tgt() }); };
+
+// ---------- drag and drop: files and images are uploaded, links pushed, text goes in the box ----------
+let ownDrag = false, dragEnd;
+const overlay = on => { $('#drop').classList.toggle('on', on); if (on) $('#drop span').textContent = 'Drop to push to ' + (tgt() || 'all devices'); };
+addEventListener('dragstart', () => { ownDrag = true; });
+addEventListener('dragend', () => { ownDrag = false; });
+addEventListener('pointerdown', () => { ownDrag = false; }, true); // no dragend if the dragged push was redrawn
+addEventListener('dragover', e => {
+  if (ownDrag) return;
+  e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; overlay(true);
+  clearTimeout(dragEnd); dragEnd = setTimeout(overlay, 300, false); // dragover repeats while something is held here
+});
+addEventListener('drop', async e => {
+  if (ownDrag) return;
+  e.preventDefault(); clearTimeout(dragEnd); overlay(false);
+  if (!cfg || !cfg.server || !cfg.token || !cfg.device) return showErr('Set up PushBox in Settings first.');
+  // everything must be read before the first await: the browser empties dataTransfer afterwards
+  const d = e.dataTransfer, files = [], uri = d.getData('text/uri-list').split(/\r?\n/).find(l => l && !l.startsWith('#')), text = d.getData('text/plain');
+  let folder = false;
+  for (const it of d.items) {
+    if (it.kind !== 'file') continue;
+    if (it.webkitGetAsEntry()?.isDirectory) folder = true; else { const f = it.getAsFile(); if (f) files.push(f); }
+  }
+  try {
+    for (const f of files) await upload(f);
+    if (folder) showErr("Folders can't be pushed. Zip the folder and drop the zip.");
+    else if (!files.length && /^https?:/i.test(uri || '')) await PB.push({ type: 'link', url: uri, target: tgt() });
+    else if (!files.length && text) { const t = $('#text'); t.value += (t.value ? '\n' : '') + text; t.focus(); }
+  } catch (err) { showErr(err.message); }
+});
+$('#popout').onclick = async () => {
+  const [open] = (await chrome.runtime.getContexts({ contextTypes: ['TAB'] })).filter(c => c.documentUrl.endsWith('popup.html?window'));
+  if (open) await chrome.windows.update(open.windowId, { focused: true });
+  else await chrome.windows.create({ url: 'popup.html?window', type: 'popup', width: 420, height: 640 });
+  window.close();
+};
+async function currentTab() {
+  if (!WINDOW) return (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+  return (await chrome.windows.getLastFocused({ populate: true, windowTypes: ['normal'] })).tabs.find(t => t.active);
+}
+$('#page').onclick = async () => { const t = await currentTab(); await PB.push({ type: 'link', title: t.title, url: t.url, target: tgt() }); };
 $('#open').onclick = () => chrome.tabs.create({ url: cfg.server });
 $('#opt').onclick = () => chrome.runtime.openOptionsPage();
 init();

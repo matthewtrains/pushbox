@@ -1,4 +1,6 @@
 const PB = {
+  // muteUntil in local storage: 0 = not muted, -1 = until turned back on, else a time in ms
+  isMuted: until => until === -1 || until > Date.now(),
   async cfg() {
     const c = await chrome.storage.local.get(['server', 'token', 'device', 'defaultTarget']);
     if (c.server) c.server = c.server.replace(/\/+$/, '');

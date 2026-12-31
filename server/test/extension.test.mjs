@@ -53,7 +53,7 @@ const chrome = {
     },
     clear() {}, onClicked: ev(), onButtonClicked: ev(), onClosed: ev(),
   },
-  action: { setBadgeText: o => badges.push(o.text), setBadgeBackgroundColor() {} },
+  action: { setTitle() {}, setBadgeText: o => badges.push(o.text), setBadgeBackgroundColor() {} },
   alarms: { create() {}, onAlarm: ev() },
   runtime: { onStartup: ev(), onInstalled: ev(), onMessage: ev(), lastError: undefined, clip: '', async sendMessage(m) { return m.type === 'pb-paste' ? chrome.runtime.clip : undefined; } },
   contextMenus: { removeAll(cb) { cb && cb(); }, create() {}, onClicked: ev() },
@@ -104,6 +104,25 @@ try {
     await chrome.storage.local.set({ unread: 0 });
   await sleep(50);
   ok(lastBadge() === '', 'badge cleared when unread reset', lastBadge());
+
+  // muted: counted, but quiet, also when catching up; notifications return when the mute ends
+  const quiet = notes.length;
+  await chrome.storage.local.set({ muteUntil: Date.now() + 60000 });
+  await push({ body: 'shh 1', source: 'Phone' });
+  await waitFor(() => L.unread === 1);
+  await chrome.storage.local.set({ muteUntil: -1 });
+  vm.runInContext('ws.close()', ctx);
+  await waitFor(() => lastBadge() === '!');
+  await push({ body: 'shh 2', source: 'Phone' });
+  vm.runInContext('connect()', ctx);
+  await waitFor(() => L.unread === 2);
+  await sleep(150);
+  ok(notes.length === quiet && L.unread === 2, 'muted pushes count as unread without notifying', notes.length - quiet);
+  await chrome.storage.local.set({ muteUntil: Date.now() - 1 });
+  await push({ body: 'loud', source: 'Phone' });
+  await waitFor(() => notes.length === quiet + 1);
+  ok(notes[quiet]?.message === 'loud', 'notifications return once the mute has ended', JSON.stringify(notes.slice(quiet)));
+  await chrome.storage.local.set({ unread: 0, muteUntil: 0 });
 
     vm.runInContext('ws.close()', ctx);
   await waitFor(() => lastBadge() === '!');

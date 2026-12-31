@@ -42,16 +42,20 @@ async function receive(list, c, catchingUp) {
   if (!fresh.length) return;
   const mine = fresh.filter(p => forMe(p, c));
   await chrome.storage.local.set({ lastId: Math.max(...fresh.map(p => p.id)), unread: unread + mine.length });
+  const { muteUntil = 0 } = await chrome.storage.local.get('muteUntil');
+  if (PB.isMuted(muteUntil)) return; // still counted as unread, just quiet
   if (catchingUp && mine.length > 3) return notifySummary(mine, c);
   for (const p of mine) await notify(p, c);
 }
 async function updateBadge() {
+  const { unread = 0, muteUntil = 0 } = await chrome.storage.local.get(['unread', 'muteUntil']);
+  const muted = PB.isMuted(muteUntil);
+  chrome.action.setTitle({ title: muted ? 'PushBox (muted)' : 'PushBox' });
   if (offline) {
     chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
     return chrome.action.setBadgeText({ text: '!' });
   }
-  const { unread = 0 } = await chrome.storage.local.get('unread');
-  chrome.action.setBadgeBackgroundColor({ color: '#4f46e5' });
+  chrome.action.setBadgeBackgroundColor({ color: muted ? '#6b7280' : '#4f46e5' });
   chrome.action.setBadgeText({ text: unread ? (unread > 99 ? '99+' : String(unread)) : '' });
 }
 
@@ -237,12 +241,12 @@ function flash(t) {
 }
 
 chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });
-chrome.alarms.onAlarm.addListener(connect);
+chrome.alarms.onAlarm.addListener(() => { connect(); updateBadge(); }); // the badge also shows when a mute ends
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(() => { connect(); });
 chrome.storage.onChanged.addListener((ch, area) => {
   if (area !== 'local') return;
-  if (ch.unread) updateBadge();
+  if (ch.unread || ch.muteUntil) updateBadge();
   if (ch.defaultTarget) buildMenus();
   if (ch.server || ch.token) chrome.storage.local.remove('lastId'); // new server: start fresh
   if (ch.server || ch.token || ch.device) { try { ws && ws.close(); } catch {} ws = null; connect(); }

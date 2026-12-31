@@ -37,9 +37,18 @@ Push a tag and GitHub Actions builds the zip and attaches it to a new release (t
     git tag v1.1.0
     git push origin v1.1.0
 
-The store is not updated by the tag: upload the release zip in the [developer dashboard](https://chrome.google.com/webstore/devconsole). Each upload needs a higher version than the last.
+The tag also sends the extension to the Chrome Web Store, where it goes live once Google approves it. Releases that don't change the extension are skipped, and a newer tag replaces a version that is still waiting for review. An update that adds a permission needs its reason filled in on the Privacy tab of the [developer dashboard](https://chrome.google.com/webstore/devconsole) first.
 
 Tags must look like `v1.2.3` (numbers only) because Chrome requires numeric versions.
+
+### Setting up store publishing (once)
+Without this, tags still build everything else, and you upload the release zip in the dashboard yourself.
+
+1. In the [Google Cloud console](https://console.cloud.google.com), create a project and enable the **Chrome Web Store API**.
+2. Under **IAM & Admin -> Service Accounts**, create a service account. It needs no roles. On its **Keys** tab, add a JSON key; a file downloads.
+3. In the developer dashboard, add the service account's email under **Account**. Copy the publisher ID from **Publisher -> Settings**.
+4. In the GitHub repo, under **Settings -> Secrets and variables -> Actions**, add a *secret* `CWS_SERVICE_ACCOUNT` with the whole JSON file, and a *variable* `CWS_PUBLISHER_ID`. Then delete the file: it can publish updates to your extension.
+5. Run the "Publish extension to Chrome Web Store" workflow on `main`. This only checks the login and shows the store status.
 
 ## 4. Android
 Open your server URL in Chrome -> menu -> Install app / Add to Home screen. It then shows in Android's Share sheet, so you can share links and text straight to PushBox.

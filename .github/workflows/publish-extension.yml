@@ -1,0 +1,42 @@
+name: Publish extension to Chrome Web Store
+# A version tag uploads that version and submits it for review; Google publishes it once approved.
+# Run by hand on main, it changes nothing: it checks the credentials and shows the store status.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: chrome-web-store
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  store:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # compares the extension with the version that is in the store
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Package extension
+        if: github.ref_type == 'tag'
+        run: |
+          jq --arg v "${GITHUB_REF_NAME#v}" '.version = $v' extension/manifest.json > "$RUNNER_TEMP/manifest.json"
+          cp -r extension "$RUNNER_TEMP/extension"
+          mv "$RUNNER_TEMP/manifest.json" "$RUNNER_TEMP/extension/manifest.json"
+          (cd "$RUNNER_TEMP/extension" && zip -r "$RUNNER_TEMP/extension.zip" .)
+      - name: Send to the store
+        env:
+          CWS_SERVICE_ACCOUNT: ${{ secrets.CWS_SERVICE_ACCOUNT }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_ITEM_ID: fknjmnbnmgckfjmamlpajohpgmpomlmn
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            node .github/scripts/publish-extension.mjs "$RUNNER_TEMP/extension.zip" "${GITHUB_REF_NAME#v}"
+          else
+            node .github/scripts/publish-extension.mjs --status
+          fi

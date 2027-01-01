@@ -10,11 +10,18 @@ permissions:
 jobs:
   test:
     uses: ./.github/workflows/test.yml
+  android:
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
   build:
-    needs: test
+    needs: [test, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Bundle the Android app, so phones can update from this server
+        if: needs.android.outputs.signed == 'true'
+        uses: actions/download-artifact@v4
+        with: { name: pushbox-app, path: server/app }
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3

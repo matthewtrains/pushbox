@@ -198,6 +198,24 @@ function broadcast(msg) {
 app.get('/healthz', (req, res) => { db.prepare('SELECT 1').get(); res.type('text').send('ok ' + VERSION); });
 app.get('/api/ping', auth, (req, res) => res.json({ ok: true, maxFileMB: MAX_FILE_MB, version: VERSION }));
 
+// Android app: the Docker build puts the APK that belongs to this version in app/. The app asks
+// here for updates, so updating the server is what updates the phones.
+const APP_DIR = process.env.APP_DIR || path.join(__dirname, 'app');
+const APK = path.join(APP_DIR, 'pushbox.apk');
+let androidApp = null;
+try {
+  const apk = fs.readFileSync(APK);
+  const { versionCode, versionName } = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'pushbox.json'), 'utf8'));
+  androidApp = { available: true, versionCode, versionName, size: apk.length, sha256: crypto.createHash('sha256').update(apk).digest('hex') };
+} catch (e) { if (e.code !== 'ENOENT') console.error('Android app not available:', e.message); }
+app.get('/api/app', auth, (req, res) => res.json(androidApp || { available: false }));
+app.get('/api/app/apk', auth, (req, res) => {
+  if (!androidApp) return res.status(404).json({ error: 'This server has no Android app' });
+  res.set('Cache-Control', 'no-store');
+  res.type('application/vnd.android.package-archive').attachment(`pushbox-${androidApp.versionName}.apk`);
+  res.sendFile(APK, { cacheControl: false });
+});
+
 // devices
 app.get('/api/devices', auth, (req, res) => res.json(allDevices()));
 app.post('/api/devices', auth, express.json(), (req, res) => {
